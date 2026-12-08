@@ -1,26 +1,18 @@
 # ITWorx ModelForge
 
-<p align="center"><strong>One stable capability interface for models running on your own hardware.</strong></p>
-<p align="center"><a href="#console-tour">Console tour</a> · <a href="#first-useful-workflow">Workflow</a> · <a href="#what-you-get">Capabilities</a> · <a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a></p>
+**Self-hosted ModelOps for stable application capabilities.**
 
-ModelForge is a self-hosted control plane for running AI models on hardware you control. Applications
-ask for a stable capability such as `rag.embedding@1`; ModelForge selects an approved model revision,
-places it on an eligible compute node, and retains the evidence needed to explain and roll back that
-decision.
+ModelForge gives applications a stable interface such as `rag.embedding@1`. It records the approved model revision, selects eligible compute, and keeps the evidence operators need to review and roll back a deployment.
+
+![ModelForge overview showing a local demo node, model and project status](docs/screenshots/overview-demo.webp)
 
 ## Console tour
 
-![ModelForge operator console overview with synthetic model records](docs/screenshots/console-demo.png)
+Use **Overzicht** to review project status, pending work and compute capacity. Open **Modellen** to compare registered models and inspect their verification and lifecycle details.
 
-*Overview: the operator's starting point for model and infrastructure status.*
+![ModelForge model library showing two fictional records and their technical details](docs/screenshots/library-demo.webp)
 
-![ModelForge model library with two synthetic model records](docs/screenshots/models-demo.png)
-
-*Model library: inspect registered revisions and their details before planning a deployment.*
-
-Both images show the actual web console with synthetic API responses. No real operator, model, project or infrastructure data appear in them, and they do not imply a validated deployment. The current console uses Dutch interface labels.
-
-The current source line is **1.3.0-rc.1**. A source version does not by itself identify a qualified release or a running deployment; use the exact release evidence and deployment revision when operating an instance. The [publication guide](docs/PUBLICATION.md) explains the release boundary.
+These captures show the `1.3.0-rc.1` web interface at revision `a4b46e9` with synthetic API responses. See the [image provenance](docs/screenshots/README.md) and [publication guide](docs/PUBLICATION.md).
 
 ## What you get
 
