@@ -1,0 +1,51 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { GpuResidencyCard, gpuSnapshots } from "./GpuResidencyDrawer";
+import type { CapabilityDeployment, HardwareState, SchedulerBudget } from "../types";
+import type { ProjectWorkspaceView } from "../model-management-types";
+
+const hardware = {
+  overview: { status: "active", inventory_state: "active", node_count: 1, accelerator_count: 1 },
+  nodes: [{ id: "node-1", display_name: "GPU Node", accelerators: [{ id: "gpu-1", name: "RTX 4080 SUPER", device_index: 0, device_uuid: "GPU-exact", status: "active", total_vram_bytes: { value: 16 * 1024 ** 3, availability: "known" }, telemetry: { used_vram_bytes: { value: 3 * 1024 ** 3, availability: "known" } } }] }],
+} as unknown as HardwareState;
+
+const deployments = [
+  { id: "warm-deployment", capability: "rag.embedding", accelerator_id: "gpu-1", residency: { state: "warm", measured_resident_vram_bytes: 1_500_000_000, active_requests: 0, worker_instance_id: "worker-exact" } },
+  { id: "cold-deployment", capability: "vision.embedding", accelerator_id: "gpu-1", residency: { state: "cold", measured_resident_vram_bytes: 0, active_requests: 0 } },
+] as unknown as CapabilityDeployment[];
+
+const budget = [{ accelerator_id: "gpu-1", accelerator_name: "RTX 4080 SUPER", observed_used_vram_bytes: 3 * 1024 ** 3, total_vram_bytes: 16 * 1024 ** 3, resident_vram_bytes: 1_500_000_000, schedulable_free_vram_bytes: 11 * 1024 ** 3, pressure: false, pressure_state: "NORMAL", attribution_confidence: "KNOWN", policy_revision: "policy-1" }] as unknown as SchedulerBudget[];
+
+const projects = [{ id: "project-1", key: "examplerag", name: "ExampleRAG", description: "", requirements: [
+  { id: "req-1", capability: "rag.embedding", deployment_id: "warm-deployment", serving_model: { display_name: "Exact embedding model" } },
+  { id: "req-2", capability: "vision.embedding", deployment_id: "cold-deployment", serving_model: { display_name: "Cold model must not be claimed loaded" } },
+], clients: [] }] as unknown as ProjectWorkspaceView[];
+
+afterEach(cleanup);
+
+describe("GPU residency drawer", () => {
+  it("joins a scheduler budget only by the exact accelerator ID", () => {
+    expect(gpuSnapshots(hardware, deployments, budget)[0].budget?.accelerator_id).toBe("gpu-1");
+    expect(gpuSnapshots(hardware, deployments, [{ ...budget[0], accelerator_id: "other" }])[0].budget).toBeNull();
+  });
+
+  it("lists only runtime states reported as loaded and preserves their project model identity", () => {
+    render(<GpuResidencyCard hardware={hardware} deployments={deployments} budgets={budget} budgetsLoaded projects={projects} />);
+    fireEvent.click(screen.getByRole("button", { name: /RTX 4080 SUPER/ }));
+    const drawer = screen.getByRole("dialog");
+    expect(drawer).toHaveTextContent("Exact embedding model");
+    expect(drawer).not.toHaveTextContent("Cold model must not be claimed loaded");
+    expect(drawer).toHaveTextContent("worker-exact");
+    expect(drawer).toHaveTextContent("Capaciteitsverdeling");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /RTX 4080 SUPER/ })).toHaveFocus();
+  });
+
+  it("uses an explicit empty state when every residency is cold", () => {
+    render(<GpuResidencyCard hardware={hardware} deployments={[deployments[1]]} budgets={budget} budgetsLoaded projects={projects} />);
+    fireEvent.click(screen.getByRole("button", { name: /RTX 4080 SUPER/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Er zijn momenteel geen modellen in GPU-geheugen geladen.");
+  });
+});

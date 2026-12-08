@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-08-27T20:55:00.513442+00:00",
+  "source_commit": "2fc04ba97ee81f112d73efd22629a728afd1bdc7",
+  "images": [
+    {
+      "image": "modelforge-api",
+      "image_id": "sha256:78d780febc6bb07b71d8b39570c8ccbc1b5cf9bd62470b0b26cf40441c189459",
+      "repo_digest": "modelforge-api@sha256:78d780febc6bb07b71d8b39570c8ccbc1b5cf9bd62470b0b26cf40441c189459",
+      "created": "2026-08-27T20:53:32.407519964Z",
+      "base_image": null,
+      "source_commit": "2fc04ba97ee81f112d73efd22629a728afd1bdc7",
+      "source_repository": "https://git.example.com/example/modelforge.git"
+    },
+    {
+      "image": "modelforge-node-agent",
+      "image_id": "sha256:b7eb7eba5fbcae2d0c7acb9f165944d543aa0419a55abc22daffe652d617e7ed",
+      "repo_digest": "modelforge-node-agent@sha256:b7eb7eba5fbcae2d0c7acb9f165944d543aa0419a55abc22daffe652d617e7ed",
+      "created": "2026-08-27T20:54:24.191748869Z",
+      "base_image": null,
+      "source_commit": "2fc04ba97ee81f112d73efd22629a728afd1bdc7",
+      "source_repository": "https://git.example.com/example/modelforge.git"
+    },
+    {
+      "image": "modelforge-web",
+      "image_id": "sha256:dcf39544827eeafd682cd2be1b6b9811fd118847e9e184adbeae20e0cd148244",
+      "repo_digest": "modelforge-web@sha256:dcf39544827eeafd682cd2be1b6b9811fd118847e9e184adbeae20e0cd148244",
+      "created": "2026-08-27T20:53:47.061648758Z",
+      "base_image": null,
+      "source_commit": "2fc04ba97ee81f112d73efd22629a728afd1bdc7",
+      "source_repository": "https://git.example.com/example/modelforge.git"
+    }
+  ]
+}

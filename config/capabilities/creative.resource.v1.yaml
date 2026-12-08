@@ -1,0 +1,17 @@
+capability: creative.resource
+version: 1
+description: Cross-project capacity coordination for creative workloads executed by registered external providers.
+input_schema: {type: object}
+output_schema: {type: object}
+modalities: {input: [text], output: [json]}
+languages: [nl, en]
+streaming: false
+structured_output: true
+quality_metrics: [admission_correctness, allocation_reconciliation]
+upgrade_class: behavioral
+fallback: {allowed: false, mode: hard_fail}
+privacy: {classification: confidential, allow_persistence: false, allow_logging_payloads: false, allow_network_egress: false}
+resources: {accelerator_required: true, cpu_fallback_allowed: false}
+production_priority: interactive
+default_residency: load_on_demand
+estate: {category: GENERATION, purpose: Cross-project GPU coordination, stability: experimental, resource_class: EXCLUSIVE_GPU, evaluation_type: generation, consumers: [privatemuse], payload_limits: {max_bytes: 16384, max_batch_count: 1}}

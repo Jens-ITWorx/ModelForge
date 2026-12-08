@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "target_version": "1.3.0-rc.1",
+  "baseline_commit": "9b61f23ea3ed102ec58c9966c027b50ebd6a22b6",
+  "ledger": "docs/quality/RC_GAP_MATRIX.md",
+  "roadmap": "docs/product/RC_EXECUTION_ROADMAP.md",
+  "packets": [
+    {"id":"P00","depends_on":[],"gaps":["RC-SEC-01","RC-SEC-02","RC-DEL-01","RC-DB-01"]},
+    {"id":"P01","depends_on":["P00"],"gaps":["RC-CFG-01","RC-CFG-02","RC-CFG-03","RC-AUTH-01","RC-AUTH-02"]},
+    {"id":"P02","depends_on":["P00","P01"],"gaps":["RC-CAP-01","RC-SUP-01"]},
+    {"id":"P03","depends_on":["P02","P06"],"gaps":["RC-LAB-01"]},
+    {"id":"P04","depends_on":["P03"],"gaps":["RC-LAB-02","RC-LAB-03"]},
+    {"id":"P05","depends_on":["P04"],"gaps":["RC-LIF-01","RC-LIF-02"]},
+    {"id":"P06","depends_on":["P00","P01"],"gaps":["RC-NOD-01","RC-NOD-02","RC-NOD-03","RC-SCH-01","RC-SCH-02"]},
+    {"id":"P07","depends_on":["P00","P01","P03","P06"],"gaps":["RC-OPS-01","RC-OPS-02","RC-OPS-03","RC-OPS-04","RC-OPS-05"]},
+    {"id":"P08","depends_on":["P01","P07"],"gaps":["RC-REC-01","RC-UPD-01","RC-UPD-02"]},
+    {"id":"P09","depends_on":["P01","P02","P03","P04","P05","P06","P07","P08"],"gaps":["RC-SEA-01","RC-UX-01","RC-UX-02","RC-UX-03","RC-UX-04"]},
+    {"id":"P10","depends_on":["P01","P02","P03","P04","P05","P06","P07","P08"],"gaps":["RC-API-01","RC-API-02"]},
+    {"id":"P11","depends_on":["P09","P10"],"gaps":["RC-SEC-03","RC-DEL-02"]},
+    {"id":"P15A","depends_on":["P11"],"gaps":["RC-REL-01","RC-REL-04"]},
+    {"id":"P12","depends_on":["P00","P01","P06","P11","P15A"],"gaps":["RC-RC-01"]},
+    {"id":"P13","depends_on":["P02","P03","P04","P05","P06","P12"],"gaps":["RC-PRJ-01","RC-PRJ-02","RC-PRJ-03","RC-CON-01","RC-CON-02"]},
+    {"id":"P14","depends_on":["P07","P08","P09","P10","P11","P12","P13"],"gaps":["RC-QUAL-01","RC-QUAL-02","RC-QUAL-03","RC-QUAL-04","RC-QUAL-05","RC-QUAL-06"]},
+    {"id":"P15","depends_on":["P11","P12","P13","P14","P15A"],"gaps":["RC-REL-02","RC-REL-03","RC-DOC-01"]}
+  ],
+  "deferred_gaps": ["RC-POST-01","RC-POST-02","RC-POST-03","RC-POST-04","RC-POST-05"]
+}

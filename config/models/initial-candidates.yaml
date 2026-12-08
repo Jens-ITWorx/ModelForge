@@ -1,0 +1,97 @@
+# Seed discovery list only. Nothing in this file is implicitly production-approved.
+# Exact upstream IDs, revisions, licenses, runtimes and hardware compatibility must be verified.
+
+candidates:
+  - id: qwen-general
+    display_name: Qwen3.5-9B
+    source: Qwen/Qwen3.5-9B
+    intended_capabilities: [assistant.general, assistant.vision]
+    proposed_role: General and vision assistant candidate
+    preferred_runtime: vllm
+
+  - id: gpt-oss-reasoning
+    display_name: gpt-oss-20b
+    source: openai/gpt-oss-20b
+    intended_capabilities: [assistant.reasoning]
+    proposed_role: Reasoning and tool-use candidate
+    preferred_runtime: vllm
+
+  - id: qwen-coder
+    display_name: Qwen2.5-Coder-14B-Instruct
+    source: Qwen/Qwen2.5-Coder-14B-Instruct
+    intended_capabilities: [assistant.coding]
+    proposed_role: Coding assistant candidate
+    preferred_runtime: vllm
+
+  - id: qwen-embed-fast
+    display_name: Qwen3-Embedding-0.6B
+    source: Qwen/Qwen3-Embedding-0.6B
+    intended_capabilities: [rag.embedding.fast]
+    proposed_role: Latency-oriented embedding candidate
+
+  - id: qwen-embed-quality
+    display_name: Qwen3-Embedding-4B
+    source: Qwen/Qwen3-Embedding-4B
+    intended_capabilities: [rag.embedding.quality]
+    proposed_role: Quality-oriented embedding candidate
+
+  - id: qwen-reranker-fast
+    display_name: Qwen3-Reranker-0.6B
+    source: Qwen/Qwen3-Reranker-0.6B
+    intended_capabilities: [rag.reranking.fast]
+    proposed_role: Latency-oriented reranking candidate
+
+  - id: qwen-reranker-quality
+    display_name: Qwen3-Reranker-4B
+    source: Qwen/Qwen3-Reranker-4B
+    intended_capabilities: [rag.reranking.quality]
+    proposed_role: Quality-oriented reranking candidate
+
+  - id: bge-m3
+    display_name: BGE-M3
+    source: BAAI/bge-m3
+    intended_capabilities: [rag.hybrid_embedding]
+    proposed_role: Hybrid retrieval reference candidate
+
+  - id: paddleocr-vl
+    display_name: PaddleOCR-VL
+    source: PaddlePaddle/PaddleOCR-VL-1.5
+    intended_capabilities: [document.ocr, document.layout]
+    proposed_role: OCR and document-layout candidate
+
+  - id: siglip2
+    display_name: SigLIP2 So400m
+    source: google/siglip2-so400m-patch14-384
+    intended_capabilities: [vision.embedding]
+    proposed_role: Visual retrieval candidate
+
+  - id: sam21
+    display_name: SAM 2.1 Large
+    source: facebook/sam2.1-hiera-large
+    intended_capabilities: [vision.segmentation]
+    proposed_role: Image segmentation candidate
+
+  - id: dinov3
+    display_name: DINOv3 ViT-L
+    source: facebook/dinov3-vitl16-pretrain-lvd1689m
+    intended_capabilities: [vision.features]
+    proposed_role: Visual feature extraction candidate
+
+  - id: whisper-turbo
+    display_name: Whisper large-v3-turbo
+    source: openai/whisper-large-v3-turbo
+    intended_capabilities: [speech.transcription]
+    proposed_role: Speech transcription candidate
+
+  - id: chatterbox
+    display_name: Chatterbox Multilingual
+    source: ResembleAI/chatterbox
+    intended_capabilities: [speech.synthesis]
+    proposed_role: Speech synthesis candidate
+
+  - id: flux-klein
+    display_name: FLUX.2 klein 4B
+    source: black-forest-labs/FLUX.2-klein-4B
+    intended_capabilities: [image.generation, image.editing]
+    proposed_role: Image generation and editing candidate
+    preferred_runtime: diffusers

@@ -1,0 +1,11 @@
+https://modelforge.example.com:8443 {
+    tls /run/tls/fullchain.pem /run/tls/privkey.pem
+
+    @api path /api/* /v1/*
+    handle @api {
+        reverse_proxy api:8000
+    }
+    handle {
+        reverse_proxy web:3000
+    }
+}

@@ -1,0 +1,13 @@
+suite:
+  id: examplevision-card-retrieval-v1
+  capability: vision.embedding
+  version: 1
+  purpose: Rank the correct Pokémon card among visually similar catalog candidates.
+  dataset_revision: pending-curated-fixture
+  runnable: false
+metrics:
+  required: [recall_at_1, recall_at_5, recall_at_10, mrr]
+performance:
+  capture: [latency_p50, latency_p95, peak_vram_mb]
+release_policy:
+  requires_project_owner_review: true

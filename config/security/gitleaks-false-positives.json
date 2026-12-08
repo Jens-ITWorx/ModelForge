@@ -1,0 +1,24 @@
+[
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "b25524088aadca143f5b33de32f1af64497427a4b465a5caf0ce1e49bf7c16d2",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-09-30",
+    "review_on": "2026-10-30",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "Historical unit-test-only AES fixture; the decoded bytes are synthetic test material and were never a credential or production backup key."
+  },
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "6114f9e29b47c068fb0913c6465915044ff9fef7dcf53d4a60ff1776c8404ddb",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-09-30",
+    "review_on": "2026-10-30",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "Historical unit-test-only AES fixture; the decoded bytes are synthetic test material and were never a credential or production backup key."
+  }
+]
