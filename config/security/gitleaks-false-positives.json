@@ -5,8 +5,8 @@
     "fingerprint_sha256": "b25524088aadca143f5b33de32f1af64497427a4b465a5caf0ce1e49bf7c16d2",
     "classification": "FALSE_POSITIVE",
     "owner": "ModelForge security owner",
-    "classified_on": "2026-09-30",
-    "review_on": "2026-10-30",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
     "tracking": "RC-DEL-02 supply-chain gate review",
     "reason": "Historical unit-test-only AES fixture; the decoded bytes are synthetic test material and were never a credential or production backup key."
   },
@@ -16,9 +16,64 @@
     "fingerprint_sha256": "6114f9e29b47c068fb0913c6465915044ff9fef7dcf53d4a60ff1776c8404ddb",
     "classification": "FALSE_POSITIVE",
     "owner": "ModelForge security owner",
-    "classified_on": "2026-09-30",
-    "review_on": "2026-10-30",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
     "tracking": "RC-DEL-02 supply-chain gate review",
     "reason": "Historical unit-test-only AES fixture; the decoded bytes are synthetic test material and were never a credential or production backup key."
+  },
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "a76c4edc17b54165be987bf831f8fed73ea55c6eecb7cd7d32cb103ea85632d0",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "The dependency constraints provenance comment names the local API container image used to collect installed package versions. The matched value is its image tag."
+  },
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "009b63cdd574629d1f2ace83318b70725d92ce770cc4d27f7c4ee38561c5d5dd",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "The backport qualification record identifies the API container image alongside its immutable digest. The matched value is the image tag."
+  },
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "c7a1604e6ae319fa44062fad54cd7bc97c3d142ef03f7f3875c39f4e1becf0e5",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "The rollback inventory in the backport qualification record names a retained API container image. The matched value is its rollback image tag."
+  },
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "1b79e3c0533c9a56b597ef853ba39bf959e309af06aed066c32823a11602a35e",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "The assistant qualification script pins the SHA-256 checksum of its synthetic no-secrets evaluation fixture for reproducibility."
+  },
+  {
+    "scanner": "gitleaks",
+    "rule_id": "generic-api-key",
+    "fingerprint_sha256": "27d285d926bdb405c6556eb4124ee526616d9e29d3e645416fb098a8982b7893",
+    "classification": "FALSE_POSITIVE",
+    "owner": "ModelForge security owner",
+    "classified_on": "2026-11-26",
+    "review_on": "2026-12-26",
+    "tracking": "RC-DEL-02 supply-chain gate review",
+    "reason": "The assistant qualification script pins the SHA-256 checksum of the no-secrets evaluation input used for reproducible measurements."
   }
 ]

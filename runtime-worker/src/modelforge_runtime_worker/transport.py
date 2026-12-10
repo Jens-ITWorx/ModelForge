@@ -111,5 +111,11 @@ class RuntimeTransport:
     def report_serving_state(self, credential: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/api/v1/agent/serving-state", credential, payload) or {}
 
+    def external_creative_demand(self, credential: str) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/agent/external-creative/demand", credential) or {}
+
+    def report_ollama_inventory(self, credential: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("PUT", "/api/v1/agent/ollama-inventory", credential, payload) or {}
+
     def close(self) -> None:
         self.client.close()

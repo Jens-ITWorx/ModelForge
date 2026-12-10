@@ -1,47 +1,42 @@
-# Public source boundary
+# Publication and source hygiene
 
-## Publication decision
+## Publication model
 
-Do not make this canonical repository public in place. Its history contains real private network
-addresses, deployment hostnames, storage paths, integration names and production verification
-evidence. Those facts are useful to operators but unnecessary for users and increase disclosure
-risk.
+This repository is the public source of ModelForge. Its history starts from a reviewed root
+commit; the earlier private engineering history, which contained private network addresses,
+deployment paths and production evidence, is not part of it and is retained privately by the
+owner.
 
-Create a new, parentless public repository from `scripts/export-public-source.mjs`. The exporter
-selects reviewed source and documentation from `public-source.allowlist`, replaces private example
-identifiers with stable synthetic ones, rejects remaining private indicators and writes a content
-manifest. The canonical repository and all of its Git history remain private.
+The previous separate public mirror (`ModelForge-Public`, fed by an export workflow) is retired.
+The export tooling remains because the clean-candidate acceptance workflow uses it to prove that
+a release renders, builds and installs from exactly the reviewed file set.
 
-## Release checklist
+## What stays out of the source tree
 
-1. Verify the canonical AGPL-3.0 `LICENSE` text and SPDX metadata are present.
-2. Confirm `security@itworx.tech` is monitored for private vulnerability reports.
-3. Generate the export into a new directory outside this repository.
-4. Run `node scripts/validate-public-source.mjs` from the generated directory, then run Gitleaks
-   and all component tests there. The validator recomputes every declared SHA-256 digest and byte
-   count, rejects undeclared files, links, unsafe paths and case-insensitive path collisions.
-5. Dispatch `public-candidate-acceptance.yml` for the exact canonical commit. It renders from the
-   clean export, builds and scans all four images, and clean-installs an isolated production-shaped
-   Compose project without touching production. See `docs/operations/RC_ACCEPTANCE.md`.
-6. Review generated `PUBLIC_SOURCE_MANIFEST.json` and the final diff.
-7. Create a new repository with one parentless initial commit; never push canonical refs or tags.
-8. Configure protected branches. Pull requests from forks must not receive internal secrets or run
-   automatically on persistent private runners. The exporter therefore removes the automatic
-   `pull_request` trigger from the public copy of `managed-validation.yml` and leaves only explicit
-   owner dispatch. Keep public branch protection independent of private-runner status checks until
-   a public-safe CI runner is configured on a network segment that cannot reach private
-   infrastructure.
+- secrets, `.env` files, private keys, certificates and credential material;
+- private IP addresses, internal hostnames, SSH commands and personal paths;
+- local AI-assistant and agent state (`.claude/`, `.codex/`, `.agents/`, `AGENTS.md`,
+  `CLAUDE.md`), which `.gitignore` excludes;
+- model weights, datasets, caches, generated backups and release archives.
 
-## Current publication state
+Examples and tests use documentation-only identities: `example.com` and `*.example.test` hosts,
+the `192.0.2.0/24` documentation range, and `*.lan` placeholders for a reference installation.
+`docs/quality/` keeps dated engineering and release evidence of the reference installation; it is
+history, not configuration.
 
-The parentless public repository is live at `https://git.example.com/Jens/ModelForge-Public`. Its
-protected `main` branch started with one root commit, and annotated tag `v1.2.2` points to that public
-root. Subsequent source snapshots are published from the private canonical branch only after the
-exact public candidate passes server acceptance, manifest validation and secret scanning. The public
-workflow remains owner-dispatch-only: the available server runners share the
-private LAN, so container isolation alone is insufficient for executing arbitrary fork code. A
-future automatic PR runner must also have enforced private-network egress denial; it must never use
-the private validation runner, deploy runner or host Docker socket.
+## Checks before every merge
+
+1. `gitleaks git` over the branch (the managed validation runs it with the repository
+   configuration).
+2. `node scripts/export-public-source.mjs --output <new-directory> --report <file>` must report
+   no findings: it rejects private IPv4 addresses, the private Git host, personal Windows paths,
+   root SSH commands and private integration names in the reviewed file set.
+3. The component test suites, as described in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+Pull requests from forks must not receive internal secrets or run automatically on the
+self-hosted runners: those share a private network. The managed validation therefore runs on
+owner dispatch and trusted branches only until a runner with enforced private-network egress
+denial exists.
 
 ## License decision
 

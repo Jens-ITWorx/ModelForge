@@ -5,6 +5,7 @@ import re
 import sys
 import uuid
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import (
@@ -357,6 +358,10 @@ def _qualified_target(tokens: list[tuple[str, str]], index: int) -> str | None:
     return target
 
 
+# Classification is a pure function of the SQL text. Driver SQL repeats (parameters travel
+# separately), so a bounded cache keeps the per-query audit guard off the hot path without
+# changing what it decides. Exceptions are never cached.
+@lru_cache(maxsize=4096)
 def _textual_audit_dml_targets(sql: str) -> frozenset[str]:
     tokens = _sql_tokens(sql)
     words = [value for kind, value in tokens if kind == "word"]
@@ -468,6 +473,12 @@ def _textual_audit_dml_targets(sql: str) -> frozenset[str]:
         # syntactic target. Seeing it anywhere in those statement classes is fail-closed.
         targets.update(value for _kind, value in tokens if value in _PROTECTED_AUDIT_TABLES)
     return frozenset(targets)
+
+
+@lru_cache(maxsize=4096)
+def _leading_sql_token(sql: str) -> tuple[str, str] | None:
+    tokens = _sql_tokens(sql)
+    return tokens[0] if tokens else None
 
 
 def _protected_audit_dml_targets(statement: Any) -> frozenset[str]:
@@ -1974,6 +1985,168 @@ class ExternalCreativeProfileObservation(Base, IdMixin):
     reserved_vram_bytes: Mapped[int] = mapped_column(BigInteger)
     duration_ms: Mapped[int] = mapped_column(BigInteger)
     outcome: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExternalCreativeCpuPool(Base, IdMixin):
+    __tablename__ = "external_creative_cpu_pools"
+    __table_args__ = (
+        UniqueConstraint(
+            "compute_node_id", "environment", name="uq_external_creative_cpu_pool_node_env"
+        ),
+        CheckConstraint(
+            "allocatable_cpu_millicores > 0", name="ck_external_creative_cpu_pool_cpu_positive"
+        ),
+        CheckConstraint(
+            "allocatable_ram_bytes > 0", name="ck_external_creative_cpu_pool_ram_positive"
+        ),
+        CheckConstraint(
+            "max_ttl_seconds >= 30 AND max_ttl_seconds <= 3600",
+            name="ck_external_creative_cpu_pool_ttl",
+        ),
+    )
+
+    compute_node_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("compute_nodes.id", ondelete="RESTRICT"), index=True
+    )
+    environment: Mapped[str] = mapped_column(String(32))
+    approved: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    allocatable_cpu_millicores: Mapped[int] = mapped_column(BigInteger)
+    allocatable_ram_bytes: Mapped[int] = mapped_column(BigInteger)
+    max_ttl_seconds: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ExternalCreativeCpuResource(Base, IdMixin):
+    __tablename__ = "external_creative_cpu_resources"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "resource_ref",
+            "workload",
+            "provider_resource_id",
+            name="uq_external_creative_cpu_resource_binding",
+        ),
+        Index("ix_external_creative_cpu_resources_project", "project_id", "approved"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), index=True
+    )
+    pool_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("external_creative_cpu_pools.id", ondelete="RESTRICT"), index=True
+    )
+    resource_ref: Mapped[str] = mapped_column(String(255))
+    workload: Mapped[str] = mapped_column(String(32))
+    provider_resource_id: Mapped[str] = mapped_column(String(128))
+    approved: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ExternalCreativeCpuAllocation(Base, IdMixin):
+    __tablename__ = "external_creative_cpu_allocations"
+    __table_args__ = (
+        UniqueConstraint(
+            "service_client_id",
+            "idempotency_key",
+            name="uq_external_creative_cpu_allocation_idempotency",
+        ),
+        UniqueConstraint(
+            "service_client_id",
+            "provider_execution_id",
+            name="uq_external_creative_cpu_provider_execution",
+        ),
+        CheckConstraint(
+            "requested_cpu_millicores > 0", name="ck_external_creative_cpu_request_cpu_positive"
+        ),
+        CheckConstraint(
+            "requested_ram_bytes > 0", name="ck_external_creative_cpu_request_ram_positive"
+        ),
+        CheckConstraint(
+            "ttl_seconds >= 30 AND ttl_seconds <= 3600",
+            name="ck_external_creative_cpu_request_ttl",
+        ),
+    )
+
+    service_client_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("service_clients.id", ondelete="RESTRICT"), index=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), index=True
+    )
+    pool_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("external_creative_cpu_pools.id", ondelete="RESTRICT"), index=True
+    )
+    resource_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("external_creative_cpu_resources.id", ondelete="RESTRICT"), index=True
+    )
+    compute_node_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("compute_nodes.id", ondelete="RESTRICT"), index=True
+    )
+    request_id: Mapped[str] = mapped_column(String(128), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_sha256: Mapped[str] = mapped_column(String(64))
+    installation_id: Mapped[str] = mapped_column(String(120))
+    provider_execution_id: Mapped[str] = mapped_column(String(128))
+    workload: Mapped[str] = mapped_column(String(32))
+    resource_ref: Mapped[str] = mapped_column(String(255))
+    provider_resource_id: Mapped[str] = mapped_column(String(128))
+    requested_cpu_millicores: Mapped[int] = mapped_column(BigInteger)
+    requested_ram_bytes: Mapped[int] = mapped_column(BigInteger)
+    priority: Mapped[str] = mapped_column(String(32))
+    ttl_seconds: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(32), index=True)
+    decision_code: Mapped[str] = mapped_column(String(64))
+    decision_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    acquired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    uncertain_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExternalCreativeCpuCompletion(Base, IdMixin):
+    __tablename__ = "external_creative_cpu_completions"
+    __table_args__ = (
+        UniqueConstraint(
+            "allocation_id", name="uq_external_creative_cpu_completion_allocation"
+        ),
+        CheckConstraint(
+            "observed_peak_ram_bytes > 0", name="ck_external_creative_cpu_peak_ram_positive"
+        ),
+    )
+
+    allocation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("external_creative_cpu_allocations.id", ondelete="RESTRICT"), index=True
+    )
+    request_id: Mapped[str] = mapped_column(String(128))
+    provider_execution_id: Mapped[str] = mapped_column(String(128))
+    tool: Mapped[str] = mapped_column(String(32))
+    tool_version: Mapped[str] = mapped_column(String(128))
+    runtime: Mapped[str] = mapped_column(String(32), default="native", server_default="native")
+    python_version: Mapped[str | None] = mapped_column(String(64))
+    pytorch_version: Mapped[str | None] = mapped_column(String(64))
+    execution_device: Mapped[str | None] = mapped_column(String(16))
+    model_id: Mapped[str | None] = mapped_column(String(128))
+    model_revision: Mapped[str | None] = mapped_column(String(128))
+    model_artifact_sha256: Mapped[str | None] = mapped_column(String(64))
+    command_sha256: Mapped[str] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[str] = mapped_column(String(16))
+    exit_code: Mapped[int] = mapped_column(Integer)
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    observed_peak_ram_bytes: Mapped[int] = mapped_column(BigInteger)
+    evidence_sha256: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -3701,13 +3874,11 @@ def _install_audit_dml_boundary() -> None:
     ) -> None:
         invoked_statement = getattr(context, "invoked_statement", None)
         targets = _textual_audit_dml_targets(statement)
-        final_tokens = _sql_tokens(statement)
         if (
             targets
             and invoked_statement is not None
             and not isinstance(invoked_statement, TextClause)
-            and final_tokens
-            and final_tokens[0] == ("word", "select")
+            and _leading_sql_token(statement) == ("word", "select")
             and not _protected_audit_dml_targets(invoked_statement)
         ):
             # A compiled SQLAlchemy SELECT can contain arbitrary named SQL functions. The
@@ -3735,13 +3906,11 @@ def _install_audit_dml_boundary() -> None:
 
         invoked_statement = getattr(context, "invoked_statement", None)
         targets = _textual_audit_dml_targets(statement)
-        final_tokens = _sql_tokens(statement)
         if (
             targets
             and invoked_statement is not None
             and not isinstance(invoked_statement, TextClause)
-            and final_tokens
-            and final_tokens[0] == ("word", "select")
+            and _leading_sql_token(statement) == ("word", "select")
             and not _protected_audit_dml_targets(invoked_statement)
         ):
             return

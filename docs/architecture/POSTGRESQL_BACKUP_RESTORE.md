@@ -54,6 +54,25 @@ pg_restore --no-owner --no-privileges --exit-on-error --single-transaction
 `DESTINATION_NOT_EMPTY` is returned rather than merging into existing data, which is what makes a
 retry safe.
 
+The archive omits role grants. Use the journalled restore to reapply the packaged
+runtime privileges on the isolated destination. The restore authenticates as the
+provisioned non-superuser `modelforge` owner. It checks the effective permissions
+of `modelforge_runtime`, the canonical audit functions and their four protection
+triggers before committing the grants. The final READY transition checks runtime catalog
+access and the audit boundary again, including when it resumes an older restore journal.
+A failed grant check rolls back the grant
+transaction and leaves the isolated database unavailable for activation.
+
+The packaged grant sets cover the production rollback schema `20260909_0032a`
+and RC schema `20261118_0040`. The database-restore phase applies the source
+schema's grant set when available. Forward recovery reapplies the destination
+head's contract after migration, including on a resumed operation. Earlier known
+schemas can migrate forward to a supported head. Restoring one of them with
+its old application requires matching release-specific privilege evidence.
+A raw `pg_restore` alone does not make an installation ready. To verify a
+same-schema rollback, run the production startup check as the actual restricted
+runtime login before admitting traffic.
+
 ## Schema compatibility
 
 The build walks its own Alembic chain by `down_revision` — filename order is not migration order —

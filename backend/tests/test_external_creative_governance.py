@@ -134,3 +134,16 @@ def test_audio_workload_migration_widens_every_persisted_route_component() -> No
     assert '"external_creative_resources"' in migration
     assert '"external_creative_profile_observations"' in migration
     assert "type_=sa.String(32)" in migration
+
+
+def test_lora_training_is_a_background_creative_workload() -> None:
+    # PrivateMuse Training Studio reserves its long, checkpointed training segments as
+    # their own workload so operators can tell them apart from interactive generation.
+    request = ExternalAllocationCreate(
+        request_id="training-job-1", idempotency_key="training-job-1", installation_id="local",
+        workload="lora_training", resource_ref="privatemuse/training/sdxl",
+        provider_resource_id="training-worker", required_vram_bytes=14 * 1024**3,
+        priority="background", ttl_seconds=600,
+    )
+    assert request.workload == "lora_training"
+    assert request.priority == "background"

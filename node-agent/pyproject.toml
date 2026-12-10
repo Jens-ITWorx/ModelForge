@@ -10,7 +10,7 @@ version = "1.3.0-rc.1"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = [
-  "certifi==2026.7.22",
+  "certifi==2026.10.18",
   "httpx==0.28.1",
   # Ships as one product with the control plane, so this tracks VERSION exactly. A
   # stale pin here made the Node Agent image unbuildable the moment the product

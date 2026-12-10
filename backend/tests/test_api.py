@@ -68,7 +68,7 @@ def test_public_version_contract_supplies_console_release_identity_fields() -> N
         assert payload["source_commit"] == commit
         assert payload["built_at"] == built_at
         assert payload["image_digest"] == image_digest
-        assert payload["compatibility"]["schema_revision"] == "20260924_0039"
+        assert payload["compatibility"]["schema_revision"] == "20261118_0040"
         assert payload["compatibility"]["agent_protocol_version"] == 1
     finally:
         app.dependency_overrides.clear()

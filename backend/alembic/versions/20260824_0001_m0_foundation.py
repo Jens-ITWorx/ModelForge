@@ -79,6 +79,10 @@ def upgrade() -> None:
         # Later milestone tables are present in the evolving declarative metadata
         # used to build this baseline. Drop dependants before their M5/M0 targets
         # so a fresh upgrade still reconstructs each historical revision exactly.
+        "external_creative_cpu_completions",
+        "external_creative_cpu_allocations",
+        "external_creative_cpu_resources",
+        "external_creative_cpu_pools",
         "model_change_cases",
         "selected_model_comparisons",
         "external_creative_action_attestations",

@@ -8,9 +8,14 @@
 #     -f docker-compose.node-recovery.yml up -d node-recovery-agent
 services:
   node-recovery-agent:
+    image: ${MODELFORGE_NODE_AGENT_IMAGE:-modelforge-node-agent:${MODELFORGE_VERSION:-local}}
     build:
       context: .
       dockerfile: node-agent/Dockerfile
+      args:
+        MODELFORGE_VERSION: ${MODELFORGE_VERSION:-0.0.0}
+        MODELFORGE_COMMIT: ${MODELFORGE_COMMIT:-}
+        MODELFORGE_BUILT_AT: ${MODELFORGE_BUILT_AT:-}
     hostname: ${MODELFORGE_RECOVERY_AGENT_HOSTNAME:-modelforge-recovery-rehearsal}
     environment:
       MODELFORGE_AGENT_CONTROL_PLANE_URL: ${MODELFORGE_RECOVERY_AGENT_URL:-http://api:8000}

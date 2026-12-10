@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from modelforge_api.db import rows_affected
 from modelforge_api.domain.dispatch_context import DispatchContext
+from modelforge_api.domain.external_creative import EXCLUSIVE_CREATIVE_WORKLOADS
 from modelforge_api.domain.lab import LabEmbeddingInput, LabInput, LabPreflightRequest, LabTarget
 from modelforge_api.domain.serving import (
     AgentServingJobCancellationAck,
@@ -32,6 +33,8 @@ from modelforge_api.domain.serving import (
     AgentServingJobLease,
     AgentServingStateAck,
     AgentServingStateReport,
+    AssistantInvokeRequest,
+    AssistantInvokeResponse,
     CapabilityDeploymentResponse,
     CapabilityExperimentCreate,
     CapabilityExperimentResponse,
@@ -77,6 +80,8 @@ from modelforge_api.persistence.models import (
     Capability,
     CapabilityContract,
     CapabilityDeployment,
+    CapabilityEvaluationRun,
+    CapabilityEvaluationSuite,
     CapabilityExperimentRoute,
     CapabilityResourceEnvelope,
     ComputeNode,
@@ -86,6 +91,7 @@ from modelforge_api.persistence.models import (
     ExternalCreativeAllocation,
     GatewayRequest,
     LabExecutionRun,
+    Model,
     PlacementPlanRecord,
     ProductionExecutionApproval,
     Project,
@@ -119,6 +125,13 @@ from modelforge_api.services.gpu_scheduler import (
 from modelforge_api.services.lab import LabPreflightService
 from modelforge_api.services.manifest_registry import ManifestRegistry
 from modelforge_api.services.runtime import RuntimeService, _selected_manifest_rows
+from modelforge_api.services.runtime_resources import ollama_resource_failure
+from modelforge_api.services.serving_signals import (
+    CLAIM_FALLBACK_SECONDS,
+    RESULT_FALLBACK_SECONDS,
+    SERVING_JOB_FINISHED,
+    SERVING_JOB_QUEUED,
+)
 from modelforge_api.settings import Settings
 
 REQUIRED_SERVING_CAPABILITIES = {
@@ -128,6 +141,10 @@ REQUIRED_SERVING_CAPABILITIES = {
     "deployment.drain.v1",
     "deployment.unload.v1",
 }
+# A drain whose unload failed (for example a briefly unreachable runtime) is retried only after
+# this backoff, so the worker can confirm the runtime unloaded instead of the residency staying
+# reserved forever.
+DRAIN_UNLOAD_RETRY_SECONDS = 60
 
 
 def _now() -> datetime:
@@ -257,6 +274,34 @@ class CapabilityAuthenticationEvidence:
     credential_sha256: str
 
 
+# A released residency is trusted to settle for at most this long; after that a lagging or absent
+# telemetry sample is an ordinary capacity problem again, not a reason to keep queueing.
+_SETTLING_WINDOW = timedelta(seconds=90)
+
+
+def _measurement_settling(
+    telemetry: Any, residencies: list[ResidencyAllocation], now: datetime
+) -> bool:
+    """True when a managed residency was released after the latest telemetry sample."""
+
+    if telemetry is None:
+        return False
+    sampled_at = telemetry.received_at or telemetry.observed_at
+    if sampled_at is None:
+        return False
+    sampled_at = _aware(sampled_at)
+    for item in residencies:
+        if item.updated_at is None or not (
+            item.state == "unloading" or (item.state == "cold" and (item.load_count or 0) > 0)
+        ):
+            # A residency that was never loaded freed nothing.
+            continue
+        released_at = _aware(item.updated_at)
+        if sampled_at < released_at <= now and now - released_at <= _SETTLING_WINDOW:
+            return True
+    return False
+
+
 class ServingService:
     def __init__(
         self,
@@ -360,7 +405,8 @@ class ServingService:
         runtime_assessment = RuntimeService(self.session, self.settings).assessment(
             candidate.compatibility_assessment_id
         )
-        if runtime_assessment.stale or runtime_assessment.status != "compatible":
+        allowed_assessment_states = {"compatible", "requires_probe"} if contract.contract.get("capability") == "assistant.ops" else {"compatible"}
+        if runtime_assessment.stale or runtime_assessment.status not in allowed_assessment_states:
             raise ServingError(
                 409, "COMPATIBILITY_STALE", "current compatible evidence is required"
             )
@@ -413,7 +459,66 @@ class ServingService:
             raise ServingError(
                 409, "HEALTHCHECK_FAILED", "M4 layered health evidence is incomplete"
             )
-        if inference.get("dimension") != 1024 or inference.get("finite") is not True:
+        evaluation_facts: dict[str, Any] = {}
+        if request.capability == "assistant.ops":
+            if (profile.modality != "text_generation" or profile.runtime_type != "ollama"
+                or inference.get("output_type") != "assistant_text" or inference.get("output_valid") is not True
+                or any(item.serialization_format != "gguf" for item in artifacts if item.artifact_type == "weights")):
+                raise ServingError(409, "INVALID_OUTPUT", "exact GPU text runtime and GGUF probe evidence are required")
+            resource_failure = ollama_resource_failure(
+                probe.measured_resources, probe.runtime_facts, unload,
+                gpu=runtime_assessment.hardware_facts.get("gpu"),
+                max_sequence_length=profile.profile_config.get("max_sequence_length", 0),
+            )
+            if (resource_failure or probe.load_result.get("status") != "passed"
+                or inference.get("status") != "passed"):
+                raise ServingError(
+                    409, resource_failure or "OLLAMA_RESOURCE_EVIDENCE_INVALID",
+                    "exact measured GPU residency, capacity and reclaim evidence are required",
+                )
+            try:
+                evaluation_id = uuid.UUID(str(request.deployment_config.get("evaluation_run_id", "")))
+            except ValueError:
+                raise ServingError(409, "ASSISTANT_EVALUATION_REQUIRED", "exact completed assistant evaluation is required") from None
+            evaluation = self.session.get(CapabilityEvaluationRun, evaluation_id)
+            evaluated_deployment = self.repo.deployment(evaluation.capability_deployment_id) if evaluation else None
+            suite = self.session.get(CapabilityEvaluationSuite, evaluation.suite_id) if evaluation else None
+            expected_cases = {item.get("key") for item in suite.case_definitions} if suite else set()
+            actual_cases = [item.get("case_key") for item in evaluation.case_results] if evaluation else []
+            threshold_failures = []
+            if suite and evaluation:
+                for name, threshold in suite.thresholds.items():
+                    definition = suite.metric_definitions.get(name, {})
+                    value = evaluation.metric_values.get(name)
+                    direction = definition.get("direction")
+                    if (not isinstance(value, (int, float)) or not math.isfinite(value)
+                        or (direction == "higher_is_better" and value < float(threshold))
+                        or (direction == "lower_is_better" and value > float(threshold))):
+                        threshold_failures.append(name)
+            if (not evaluation or not evaluated_deployment or not suite
+                or suite.evaluation_type != "llm" or suite.capability_contract_id != contract.id
+                or evaluated_deployment.deployment_candidate_id != candidate.id
+                or evaluated_deployment.artifact_set_id != artifact_set.id
+                or evaluated_deployment.runtime_profile_id != profile.id
+                or evaluated_deployment.compute_node_id != node.id
+                or evaluation.environment_fingerprint != probe.environment_fingerprint
+                or evaluation.status != "completed" or len(expected_cases) < 3
+                or len(actual_cases) != len(set(actual_cases)) or set(actual_cases) != expected_cases
+                or threshold_failures
+                or any(item.get("status") != "passed" for item in evaluation.case_results)
+                or evaluation.metric_values.get("task_success", 0) < 1
+                or evaluation.metric_values.get("latency_ms", 0) <= 0
+                or evaluation.resource_metrics.get("peak_vram_bytes", 0) <= 0):
+                raise ServingError(409, "ASSISTANT_EVALUATION_REQUIRED", "assistant task, safety and resource evaluation must pass for the exact candidate")
+            evaluation_facts = {
+                "evaluation_run_id": str(evaluation.id),
+                "evaluation_evidence_digest": evaluation.evidence_digest,
+                "runtime_resource_evidence_digest": _canonical_hash({
+                    "resources": probe.measured_resources, "runtime_facts": probe.runtime_facts,
+                    "unload": unload,
+                }),
+            }
+        elif inference.get("dimension") != 1024 or inference.get("finite") is not True:
             raise ServingError(409, "INVALID_OUTPUT", "M4 embedding output does not match contract")
         if (
             unload.get("reclaimed") is not True
@@ -423,6 +528,7 @@ class ServingService:
                 409, "RUNTIME_SECURITY_GATE_FAILED", "offline unload evidence is required"
             )
         facts = {
+            **evaluation_facts,
             "candidate_id": str(candidate.id),
             "artifact_set_id": str(candidate.artifact_set_id),
             "runtime_profile_id": str(candidate.runtime_profile_id),
@@ -484,7 +590,7 @@ class ServingService:
             {
                 "artifact_set_id": str(candidate.artifact_set_id),
                 "runtime_profile_id": str(candidate.runtime_profile_id),
-                "capability": "rag.embedding@1",
+                "capability": f"{request.capability}@1",
             },
         )
         self._commit()
@@ -531,8 +637,11 @@ class ServingService:
             raise ServingError(
                 409, "CAPABILITY_NOT_FOUND", "approved capability contract disappeared"
             )
+        capability = self.session.get(Capability, contract.capability_id)
+        if not capability or capability.key not in {"rag.embedding", "assistant.ops"}:
+            raise ServingError(409, "CAPABILITY_NOT_FOUND", "capability has no production promotion implementation")
         verification_request = ProductionApprovalCreate(
-            capability="rag.embedding",
+            capability=cast(Any, capability.key),
             contract_version=1,
             approved_by=approval.approved_by,
             reason=approval.reason,
@@ -562,8 +671,8 @@ class ServingService:
             "migration_class": "requires_reindex",
         }
         embedding_digest = _canonical_hash(embedding_facts)
-        space = self.repo.embedding_space_by_digest(embedding_digest)
-        if not space:
+        space = self.repo.embedding_space_by_digest(embedding_digest) if capability.key == "rag.embedding" else None
+        if not space and capability.key == "rag.embedding":
             space = self.repo.add(
                 EmbeddingSpace(
                     capability_contract_id=contract.id,
@@ -582,7 +691,7 @@ class ServingService:
             "candidate_id": str(candidate.id),
             "production_approval_id": str(approval.id),
             "capability_contract_id": str(contract.id),
-            "embedding_space_id": str(space.id),
+            "embedding_space_id": str(space.id) if space else None,
             "artifact_set_id": str(candidate.artifact_set_id),
             "runtime_profile_id": str(candidate.runtime_profile_id),
             "compute_node_id": str(candidate.compute_node_id),
@@ -608,7 +717,7 @@ class ServingService:
                 capability_contract_id=contract.id,
                 deployment_candidate_id=candidate.id,
                 production_approval_id=approval.id,
-                embedding_space_id=space.id,
+                embedding_space_id=space.id if space else None,
                 artifact_set_id=candidate.artifact_set_id,
                 runtime_profile_id=candidate.runtime_profile_id,
                 compute_node_id=candidate.compute_node_id,
@@ -677,7 +786,7 @@ class ServingService:
             "CAPABILITY_DEPLOYMENT_CREATED",
             "capability_deployment",
             str(deployment.id),
-            {"capability": "rag.embedding@1", "production": True},
+            {"capability": f"{capability.key}@1", "production": True},
         )
         self.audit.write(
             "CAPABILITY_PROMOTED_STABLE",
@@ -686,7 +795,7 @@ class ServingService:
             {
                 "candidate_id": str(candidate.id),
                 "approval_id": str(approval.id),
-                "embedding_space_id": str(space.id),
+                "embedding_space_id": str(space.id) if space else None,
             },
         )
         self._commit()
@@ -813,6 +922,12 @@ class ServingService:
             or probe.inference_result.get("output_valid") is not True
         ):
             raise ServingError(409, "INVALID_OUTPUT", "ASR probe evidence is invalid")
+        elif request.capability == "assistant.ops" and (
+            profile.runtime_type != "ollama" or profile.modality != "text_generation"
+            or probe.inference_result.get("output_type") != "assistant_text"
+            or probe.inference_result.get("output_valid") is not True
+        ):
+            raise ServingError(409, "INVALID_OUTPUT", "assistant probe evidence is invalid")
         accelerators = self.repo.node_accelerators(node.id)
         gpu_uuid = str(probe.runtime_facts.get("gpu_uuid", ""))
         accelerator = next((item for item in accelerators if item.device_uuid == gpu_uuid), None)
@@ -1671,6 +1786,15 @@ class ServingService:
             observed_at=telemetry.observed_at if telemetry else None,
         )
 
+    def _exclusive_external_reservation(self, accelerator_id: uuid.UUID) -> bool:
+        return self.session.scalar(
+            select(ExternalCreativeAllocation.id).where(
+                ExternalCreativeAllocation.accelerator_id == accelerator_id,
+                ExternalCreativeAllocation.state.in_(("granted", "uncertain")),
+                ExternalCreativeAllocation.workload.in_(sorted(EXCLUSIVE_CREATIVE_WORKLOADS)),
+            ).limit(1)
+        ) is not None
+
     def _stabilize_pressure(
         self,
         accelerator_id: uuid.UUID,
@@ -1860,7 +1984,11 @@ class ServingService:
         budget = self._budget(deployment)
         policy = self._scheduler_policy()
         residents: list[ResidentCandidate] = []
-        for item in self.repo.accelerator_residencies(deployment.accelerator_id):
+        accelerator_residencies = self.repo.accelerator_residencies(deployment.accelerator_id)
+        settling = _measurement_settling(
+            self.repo.telemetry(deployment.accelerator_id), accelerator_residencies, _now()
+        )
+        for item in accelerator_residencies:
             if item.state in {"cold", "failed", "load_failed"}:
                 continue
             other = self.repo.deployment(item.capability_deployment_id)
@@ -1900,6 +2028,7 @@ class ServingService:
             attribution=AttributionConfidence(budget.attribution_confidence),
             invariant_delta_bytes=budget.invariant_delta_bytes,
             pressure=PressureState(budget.pressure_state),
+            measurement_settling=settling,
         )
         decision = plan_placement(
             PlacementInput(
@@ -1915,6 +2044,9 @@ class ServingService:
                 runtime_healthy=deployment.health_status not in {"failed", "unavailable"},
                 node_eligible=node.enabled and node.liveness_state == "online",
                 deadline_remaining_ms=deadline_remaining_ms,
+                exclusive_reservation=self._exclusive_external_reservation(
+                    deployment.accelerator_id
+                ),
             ),
             snapshot,
             residents,
@@ -2298,6 +2430,66 @@ class ServingService:
             raise ServingError(503, "NO_ELIGIBLE_NODE", "reranker node is not online")
         return deployment, route_key
 
+    def _assistant_deployment(self, client: ServiceClient) -> tuple[CapabilityDeployment, str]:
+        contract = self.ensure_contract("assistant.ops", 1)
+        if client.integration_environment != "production":
+            return self._experimental_deployment("assistant.ops")
+        deployment = self.repo.stable_deployment(contract.id)
+        if not deployment:
+            raise ServingError(503, "CAPABILITY_NOT_DEPLOYED", "assistant.ops@1 has no approved production deployment")
+        node = self.repo.node(deployment.compute_node_id)
+        approval = self.repo.approval(deployment.production_approval_id) if deployment.production_approval_id else None
+        profile = self.repo.profile(deployment.runtime_profile_id)
+        artifact_set = self.repo.artifact_set(deployment.artifact_set_id)
+        envelope = self.repo.envelope(deployment.id)
+        residency = self.repo.residency(deployment.id)
+        if (deployment.status != "stable" or deployment.channel != "stable" or not deployment.production
+            or not approval or approval.status != "approved" or approval.revoked_at
+            or approval.deployment_candidate_id != deployment.deployment_candidate_id
+            or not profile or profile.runtime_type != "ollama" or profile.modality != "text_generation"
+            or not artifact_set or artifact_set.status != "verified" or not envelope or envelope.stale
+            or not residency or residency.state == "failed"
+            or not node or node.decommissioned_at is not None or not node.enabled
+            or not node.production_eligible or node.liveness_state != "online"
+            or not REQUIRED_SERVING_CAPABILITIES.issubset(set(node.agent_capabilities))):
+            raise ServingError(503, "CAPABILITY_UNAVAILABLE", "approved assistant deployment evidence is no longer current")
+        current_facts, *_ = self._approval_facts(
+            approval.deployment_candidate_id, contract,
+            ProductionApprovalCreate(capability="assistant.ops", approved_by=approval.approved_by,
+                                     reason=approval.reason, supply_chain_review=SupplyChainReview.model_validate(approval.supply_chain_evidence),
+                                     deployment_config=approval.deployment_config),
+        )
+        if _canonical_hash(current_facts) != approval.evidence_fingerprint:
+            raise ServingError(503, "CAPABILITY_UNAVAILABLE", "approved assistant evidence fingerprint changed")
+        return deployment, "stable"
+
+    def assistant_identity(self, deployment: CapabilityDeployment) -> dict[str, Any]:
+        artifact_set = self.repo.artifact_set(deployment.artifact_set_id)
+        revision = self.repo.revision(artifact_set.revision_id) if artifact_set else None
+        model = self.session.get(Model, revision.model_id) if revision else None
+        profile = self.repo.profile(deployment.runtime_profile_id)
+        if not revision or not model or not profile:
+            raise ServingError(503, "DEPLOYMENT_PROVENANCE_INCOMPLETE", "assistant model identity is incomplete")
+        return {"deployment_id": deployment.id, "model_key": model.key,
+                "model_revision": revision.resolved_commit_sha, "artifact_digest": "sha256:" + profile.artifact_sha256}
+
+    def assistant_readiness(self, client: ServiceClient) -> dict[str, Any]:
+        try:
+            deployment, _route = self._assistant_deployment(client)
+            return {"ready": True, "state": "ready", **self.assistant_identity(deployment)}
+        except ServingError as exc:
+            return {"ready": False, "state": "not_deployed" if exc.code == "CAPABILITY_NOT_DEPLOYED" else "unavailable", "failure_code": exc.code}
+
+    def invoke_assistant(self, request: AssistantInvokeRequest, client: ServiceClient) -> AssistantInvokeResponse:
+        deployment, route = self._assistant_deployment(client)
+        identity = self.assistant_identity(deployment)
+        result, request_id, execution = self.invoke_modality(
+            "assistant.ops", request.model_dump(mode="json"), client,
+            selected_deployment=deployment, selected_route=route,
+        )
+        return AssistantInvokeResponse(content=result["content"], request_id=request_id,
+                                       latency_ms=execution.timings.total_ms, usage=result["usage"], **identity)
+
     def _experimental_deployment(self, capability_key: str) -> tuple[CapabilityDeployment, str]:
         contract = self.ensure_contract(capability_key, 1)
         routable: list[tuple[CapabilityDeployment, str]] = []
@@ -2582,10 +2774,12 @@ class ServingService:
             )
         )
         self._commit()
+        SERVING_JOB_QUEUED.notify()
         return job
 
     def _wait_job(self, job_id: uuid.UUID, deadline: float) -> tuple[ServingJob, dict[str, Any]]:
         while time.monotonic() < deadline:
+            seen = SERVING_JOB_FINISHED.generation()
             self.session.expire_all()
             job = self.repo.job(job_id)
             if not job:
@@ -2601,7 +2795,9 @@ class ServingService:
                     job.failure_code or "INFERENCE_FAILED",
                     job.failure_message or "serving worker failed",
                 )
-            time.sleep(0.05)
+            SERVING_JOB_FINISHED.wait(
+                seen, min(RESULT_FALLBACK_SECONDS, max(0.0, deadline - time.monotonic()))
+            )
         raise ServingError(504, "REQUEST_TIMEOUT", "serving worker response timed out")
 
     def _ensure_loaded(
@@ -2615,6 +2811,8 @@ class ServingService:
         if residency.state in {"warm", "busy", "idle"}:
             self.session.commit()
             return False, 0.0
+        if residency.state == "failed" and self._capability_key(deployment) == "assistant.ops":
+            raise ServingError(503, "RESIDENCY_UNCERTAIN", "assistant residency requires explicit cleanup before reload")
         job: ServingJob | None = None
         if residency.state == "loading":
             job = self.session.scalar(
@@ -2641,12 +2839,13 @@ class ServingService:
                         active_lease.reserved_vram_bytes,
                         residency.measured_resident_vram_bytes,
                     )
-            load_number = residency.load_count + 1
-            self._commit()
+            # Keep the residency lock until its load job commits. A second caller
+            # must see either the original state or a loading state with a job.
+            # Worker reports reuse their generation across unload and reload cycles.
             job = self._enqueue_job(
                 deployment,
                 "load",
-                key_suffix=f"load-{load_number}",
+                key_suffix=f"load-attempt-{uuid.uuid4()}",
                 priority=priority,
             )
         if not job:
@@ -3335,6 +3534,17 @@ class ServingService:
         deployment: CapabilityDeployment,
         expected_count: int,
     ) -> dict[str, Any]:
+        if capability_key == "assistant.ops":
+            content = result.get("content")
+            usage = result.get("usage")
+            if (result.get("output_type") != "assistant_text"
+                or not isinstance(content, str) or not content.strip() or len(content) > 65536
+                or not isinstance(usage, dict)
+                or set(usage) != {"input_tokens", "output_tokens"}
+                or type(usage.get("input_tokens")) is not int or usage["input_tokens"] < 0
+                or type(usage.get("output_tokens")) is not int or not 0 < usage["output_tokens"] <= 1024):
+                raise ServingError(502, "INVALID_OUTPUT", "assistant text or usage violates the contract")
+            return {"output_type": "assistant_text", "content": content, "usage": usage}
         if capability_key == "document.ocr":
             text = result.get("text")
             pages = result.get("pages")
@@ -3391,11 +3601,19 @@ class ServingService:
         capability_key: str,
         payload: dict[str, Any],
         client: ServiceClient,
+        *,
+        selected_deployment: CapabilityDeployment | None = None,
+        selected_route: str | None = None,
     ) -> tuple[dict[str, Any], uuid.UUID, GatewayExecution]:
         context = DispatchContext.for_service_client(client.id, client.name, client.workload_priority)
         started = time.perf_counter()
         resolution_started = time.perf_counter()
-        deployment, experiment_route = self._experimental_deployment(capability_key)
+        if selected_deployment is not None:
+            if self._capability_key(selected_deployment) != capability_key:
+                raise ServingError(409, "CAPABILITY_NOT_AUTHORIZED", "selected deployment implements a different capability")
+            deployment, experiment_route = selected_deployment, selected_route or "stable"
+        else:
+            deployment, experiment_route = self._experimental_deployment(capability_key)
         resolution_ms = (time.perf_counter() - resolution_started) * 1000
         if self.repo.queued_job_count(deployment.id) >= deployment.max_queue_depth:
             raise ServingError(429, "QUEUE_FULL", "capability queue is full")
@@ -3621,14 +3839,20 @@ class ServingService:
         self, node: ComputeNode, *, wait_seconds: float = 0.0
     ) -> AgentServingJobLease | None:
         deadline = time.monotonic() + min(max(wait_seconds, 0.0), 5.0)
-        job = self.repo.claimable_job(node.id, _now())
+        node_id = node.id
+        seen = SERVING_JOB_QUEUED.generation()
+        job = self.repo.claimable_job(node_id, _now())
         while not job and time.monotonic() < deadline:
-            # Bounded server-side wait keeps the outbound-only worker protocol
-            # while removing the fixed idle-poll latency from gateway requests.
-            self.session.expire_all()
-            time.sleep(min(0.025, max(0.0, deadline - time.monotonic())))
-            job = self.repo.claimable_job(node.id, _now())
+            self.session.rollback()
+            # Bounded server-side wait keeps the outbound-only worker protocol. A job queued in
+            # this process wakes the wait at once; anything else is caught by the fallback poll.
+            SERVING_JOB_QUEUED.wait(
+                seen, min(CLAIM_FALLBACK_SECONDS, max(0.0, deadline - time.monotonic()))
+            )
+            seen = SERVING_JOB_QUEUED.generation()
+            job = self.repo.claimable_job(node_id, _now())
         if not job:
+            self.session.rollback()
             return None
         deployment = self.repo.deployment(job.capability_deployment_id)
         if not deployment or deployment.compute_node_id != node.id:
@@ -3645,6 +3869,7 @@ class ServingService:
         contract = self.session.get(CapabilityContract, deployment.capability_contract_id)
         capability = self.session.get(Capability, contract.capability_id) if contract else None
         supported_capabilities = {
+            "assistant.ops",
             "rag.embedding",
             "rag.reranking",
             "document.ocr",
@@ -3676,6 +3901,7 @@ class ServingService:
                     or (
                         capability.key
                         in {
+                            "assistant.ops",
                             "document.ocr",
                             "vision.embedding",
                             "speech.transcription",
@@ -4046,6 +4272,7 @@ class ServingService:
                     "finite": True,
                 }
             elif capability.key in {
+                "assistant.ops",
                 "document.ocr",
                 "vision.embedding",
                 "speech.transcription",
@@ -4073,6 +4300,8 @@ class ServingService:
                     transient_result = self._validate_modality_output(
                         capability.key, result, deployment, expected_count
                     )
+                    if capability.key == "assistant.ops" and transient_result["usage"]["output_tokens"] > transient_input.get("max_output_tokens", 0):
+                        raise ServingError(502, "INVALID_OUTPUT", "assistant output exceeds the requested token limit")
                     summary = {
                         "count": expected_count,
                         "output_type": result.get("output_type"),
@@ -4278,6 +4507,7 @@ class ServingService:
                     lab_run.heartbeat_at = now
                     run_service._set_gateway_state(lab_run, "preparing")
         self._commit()
+        SERVING_JOB_FINISHED.notify()
         return job
 
     def fail_job(
@@ -4322,7 +4552,9 @@ class ServingService:
             self.payload_store.delete(job.payload_reference)
             job.payload_reference = None
         if residency:
-            residency.state = "cold" if job.operation in {"load", "invoke"} else "failed"
+            deployment = self.repo.deployment(job.capability_deployment_id)
+            external_assistant = deployment is not None and self._capability_key(deployment) == "assistant.ops"
+            residency.state = "failed" if external_assistant else ("cold" if job.operation in {"load", "invoke"} else "failed")
             residency.failure_code = safe_failure_code
             residency.failure_message = None if lab_run else request.failure_message
             residency.measured_resident_vram_bytes = (
@@ -4348,6 +4580,7 @@ class ServingService:
             run_service._finish(lab_run, "failed", failure_code=safe_failure_code)
             run_service._release_reservation(lab_run, failed=True)
         self._commit()
+        SERVING_JOB_FINISHED.notify()
         return job
 
     def report_state(
@@ -4404,6 +4637,11 @@ class ServingService:
                     continue
                 residency = self.repo.residency(deployment.id, lock=True)
                 if residency and residency.state != "cold":
+                    if self._capability_key(deployment) == "assistant.ops":
+                        residency.state = "failed"
+                        residency.failure_code = "RESIDENCY_OWNERSHIP_UNKNOWN"
+                        residency.active_requests = 0
+                        continue
                     residency.state = "cold"
                     residency.worker_instance_id = request.worker_instance_id
                     residency.generation = request.generation
@@ -4424,10 +4662,10 @@ class ServingService:
             if residency:
                 residency.worker_instance_id = request.worker_instance_id
                 residency.generation = request.generation
-                residency.state = request.state
+                residency.state = "failed" if (request.state == "cold" and residency.state != "cold" and self._capability_key(deployment) == "assistant.ops") else request.state
                 residency.load_count = max(residency.load_count, request.load_count)
                 residency.health = request.health
-                if request.state == "cold":
+                if residency.state == "cold":
                     residency.measured_resident_vram_bytes = 0
                     residency.resident_since = None
                 self._commit()
@@ -4443,6 +4681,11 @@ class ServingService:
                 and residency.worker_instance_id != request.worker_instance_id
                 and residency.state != "cold"
             ):
+                if self._capability_key(deployment) == "assistant.ops":
+                    residency.state = "failed"
+                    residency.failure_code = "RESIDENCY_OWNERSHIP_UNKNOWN"
+                    residency.active_requests = 0
+                    continue
                 residency.state = "cold"
                 residency.worker_instance_id = request.worker_instance_id
                 residency.generation = request.generation
@@ -4497,21 +4740,22 @@ class ServingService:
             deployment.draining_at = _now()
             deployment.health_status = "degraded"
             self.audit.write("DEPLOYMENT_DRAINED", "capability_deployment", str(deployment.id), {})
-        if residency.state == "cold":
+        if residency.state == "cold" and self._capability_key(deployment) != "assistant.ops":
             self._commit()
             return self.deployment_response(deployment)
         residency.state = "draining"
         self._commit()
+        cleanup_suffix = f"{residency.load_count}-{uuid.uuid4()}" if self._capability_key(deployment) == "assistant.ops" else str(residency.load_count)
         self._enqueue_job(
             deployment,
             "drain",
-            key_suffix=f"drain-{residency.load_count}",
+            key_suffix=f"drain-{cleanup_suffix}",
             priority="maintenance",
         )
         self._enqueue_job(
             deployment,
             "unload",
-            key_suffix=f"unload-{residency.load_count}",
+            key_suffix=f"unload-{cleanup_suffix}",
             priority="maintenance",
         )
         return self.deployment_response(deployment)
@@ -4538,13 +4782,46 @@ class ServingService:
         self._commit()
         return self.deployment_response(deployment)
 
+    def _expire_unclaimed_gateway_requests(self, now: datetime) -> int:
+        # A caller can disappear before admission creates its lease. The grace
+        # period covers both gateway timeouts at their maximum configured values.
+        cutoff = now - timedelta(minutes=31)
+        requests = self.session.scalars(
+            select(GatewayRequest)
+            .where(
+                GatewayRequest.status == "queued",
+                GatewayRequest.service_client_id.is_not(None),
+                GatewayRequest.created_at < cutoff,
+                ~select(ServingGpuLease.id)
+                .where(ServingGpuLease.request_id == GatewayRequest.request_id)
+                .exists(),
+                ~select(ServingJob.id)
+                .where(ServingJob.gateway_request_id == GatewayRequest.id)
+                .exists(),
+                ~select(LabExecutionRun.id)
+                .where(LabExecutionRun.gateway_request_id == GatewayRequest.id)
+                .exists(),
+            )
+            .order_by(GatewayRequest.created_at)
+            .limit(100)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for request in requests:
+            request.status = "failed"
+            request.failure_code = "REQUEST_TIMEOUT"
+            request.finished_at = now
+        return len(requests)
+
     def reconcile(self) -> dict[str, int]:
         self._expire_leases()
         now = _now()
+        expired_requests = self._expire_unclaimed_gateway_requests(now)
         expired = 0
         unloads = 0
         for deployment in self.repo.deployments():
-            residency = self.repo.residency(deployment.id, lock=True)
+            # A worker report can hold several residency rows in a different
+            # order. A background sweep can revisit busy rows on the next pass.
+            residency = self.repo.residency(deployment.id, lock=True, skip_locked=True)
             node = self.repo.node(deployment.compute_node_id)
             if not residency:
                 continue
@@ -4569,6 +4846,14 @@ class ServingService:
             ):
                 self.request_unload(deployment.id)
                 unloads += 1
+            elif (
+                node
+                and node.liveness_state == "online"
+                and residency.state == "draining"
+                and residency.active_requests == 0
+                and self._retry_failed_drain_unload(deployment, now)
+            ):
+                unloads += 1
         for lease in self.repo.expired_leases(now):
             if lease.state == "expired":
                 expired += 1
@@ -4580,7 +4865,55 @@ class ServingService:
         self._commit()
         return {
             "expired_leases": expired,
+            "expired_requests": expired_requests,
             "unloads_queued": unloads,
             **lab_runs,
             **benchmark_runs,
         }
+
+    def _retry_failed_drain_unload(self, deployment: CapabilityDeployment, now: datetime) -> bool:
+        """Re-enqueue the unload of a drain whose last unload failed.
+
+        The worker keeps a slot it could not unload and keeps reporting it as draining, while
+        nothing else re-requests the unload: the residency then stays reserved indefinitely even
+        after the runtime is gone. Only the worker's own unload may move it to cold, because only
+        it can confirm the runtime released the memory.
+        """
+        cleanup = (
+            ServingJob.capability_deployment_id == deployment.id,
+            ServingJob.operation.in_(("drain", "unload")),
+        )
+        pending = self.session.scalar(
+            select(ServingJob.id)
+            .where(*cleanup, ServingJob.status.in_(("queued", "running")))
+            .limit(1)
+        )
+        if pending is not None:
+            return False
+        last_unload = self.session.scalar(
+            select(ServingJob)
+            .where(*cleanup, ServingJob.operation == "unload")
+            .order_by(ServingJob.finished_at.desc().nulls_last())
+            .limit(1)
+        )
+        if (
+            last_unload is None
+            or last_unload.status != "failed"
+            or last_unload.finished_at is None
+            or _aware(last_unload.finished_at) + timedelta(seconds=DRAIN_UNLOAD_RETRY_SECONDS)
+            > now
+        ):
+            return False
+        self._enqueue_job(
+            deployment,
+            "unload",
+            key_suffix=f"unload-retry-{last_unload.id}",
+            priority="maintenance",
+        )
+        self.audit.write(
+            "DEPLOYMENT_UNLOAD_RETRIED",
+            "capability_deployment",
+            str(deployment.id),
+            {"previous_job_id": str(last_unload.id), "failure_code": last_unload.failure_code},
+        )
+        return True

@@ -8,11 +8,15 @@ ModelForge gives applications a stable interface such as `rag.embedding@1`. It r
 
 ## Console tour
 
-Use **Overzicht** to review project status, pending work and compute capacity. Open **Modellen** to compare registered models and inspect their verification and lifecycle details.
+- **Overview:** review project recommendations, pending work and compute capacity.
+- **Model library:** compare registered models and inspect verification and lifecycle details.
+- **Compute nodes:** inspect a node's inventory, telemetry and eligibility before planning placements.
 
-![ModelForge model library showing two fictional records and their technical details](docs/screenshots/library-demo.webp)
+| Model library | Compute nodes |
+| --- | --- |
+| [![ModelForge model library showing two fictional model records](docs/screenshots/library-demo.webp)](docs/screenshots/library-demo.webp) | [![ModelForge showing a fictional compute node with its GPU and agent status](docs/screenshots/compute-demo.webp)](docs/screenshots/compute-demo.webp) |
 
-These captures show the `1.3.0-rc.1` web interface at revision `a4b46e9` with synthetic API responses. See the [image provenance](docs/screenshots/README.md) and [publication guide](docs/PUBLICATION.md).
+The captures show the `1.3.0-rc.1` web interface at revision `a4b46e9` with synthetic API responses. The interface uses Dutch labels. See the [mobile overview](docs/screenshots/mobile-demo.webp), [image provenance](docs/screenshots/README.md) and [publication guide](docs/PUBLICATION.md).
 
 ## What you get
 
@@ -24,8 +28,18 @@ These captures show the `1.3.0-rc.1` web interface at revision `a4b46e9` with sy
 - Approval-gated promotion, canary and rollback workflows with an append-only audit chain.
 - Backup, restore rehearsal, observability and operational runbooks.
 
+The optional [operations assistant](docs/operations/APPOPS_ASSISTANT.md) serves real local text
+advice through `assistant.ops@1`, with a verified dedicated runtime and exact qualification gates.
+
 ModelForge is designed for a small self-hosted fleet. It uses Docker Compose rather than Kubernetes,
 and a GPU is needed only on nodes that serve GPU-backed capabilities.
+
+## Project status
+
+The current source is release candidate **1.3.0-rc.1**; the latest stable line is 1.2.x. ModelForge
+runs in production on a single-node reference installation (one GPU host with Docker Compose).
+Expect the 1.3 candidate to change before 1.3.0 is final, and read the
+[upgrade guide](docs/UPGRADE.md) before moving an existing installation.
 
 ## Quick start
 
@@ -112,7 +126,8 @@ detail.
 | Operate and recover it | [Operations](docs/OPERATIONS.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | Review security | [Security](docs/SECURITY.md) · [Threat model](docs/security/THREAT_MODEL.md) |
 | Understand compatibility | [Compatibility](docs/COMPATIBILITY.md) |
-| See release changes | [Changelog](CHANGELOG.md) · [1.2.2 release notes](docs/RELEASE_NOTES_v1.2.2.md) |
+| See release changes | [Changelog](CHANGELOG.md) · [1.3.0-rc.1 release notes](docs/RELEASE_NOTES_v1.3.0-rc.1.md) |
+| Browse everything | [Documentation index](docs/README.md) |
 
 ## Repository layout
 
@@ -153,7 +168,7 @@ cd frontend && npm ci && npm test -- --run && npm run build
 See [CONTRIBUTING.md](CONTRIBUTING.md) before proposing a change and [SECURITY.md](SECURITY.md) for
 private vulnerability reporting.
 
-## License status
+## License
 
 ModelForge is licensed under **GNU AGPL-3.0-or-later**. If you run a modified version for users over
 a network, the AGPL requires that those users can obtain the corresponding source. See

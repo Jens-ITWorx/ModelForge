@@ -1,0 +1,24 @@
+# Models that applications call on the host's shared Ollama directly, outside the capability
+# gateway (ADR 0061/0062). ModelForge does not serve or manage these; this file records who relies
+# on which model so the console can show unclaimed and missing models. Keep it in step with each
+# application's own configuration. Recorded from the applications' settings on 2026-11-12.
+schema_version: 1
+models:
+  - name: qwen3.5:9b
+    purpose: General assistant model for operations tooling
+    consumers: [example-ops, geointel, evidencevault, opscenter, media-codec-dashboard, workmesh, opencode]
+  - name: qwen3.5:4b
+    purpose: Small assistant model
+    consumers: [spoortrack, privatemuse]
+  - name: gemma4:12b
+    purpose: Portfolio assistant generation; host default model (ADR 0062)
+    consumers: [portfolio, evidencevault, privatemuse]
+  - name: nomic-embed-text:v1.5
+    purpose: ExampleRAG production embeddings
+    consumers: [examplerag]
+  - name: hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M
+    purpose: PrivateMuse chat
+    consumers: [privatemuse]
+  - name: qwen2.5-coder:14b
+    purpose: Coding model offered in opencode
+    consumers: [opencode]

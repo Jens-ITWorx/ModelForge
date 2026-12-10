@@ -64,7 +64,8 @@ def test_operator_benchmark_migration_upgrades_and_downgrades_sqlite() -> None:
 
         config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
         config.set_main_option("sqlalchemy.url", url)
-        command.stamp(config, "20260924_0038")
+        # create_all built every current table, the 1.2.4 CPU tables (0032a) included.
+        command.stamp(config, ["20260924_0038", "20260909_0032a"])
         command.upgrade(config, "head")
 
         upgraded = inspect(engine)

@@ -1,0 +1,17 @@
+# Merge with the node-agent/runtime-worker deployment (ADR 0061). The worker uses the host's single
+# shared Ollama (container `ollama`) over a dedicated network that only the worker and Ollama join;
+# create it once and connect Ollama to it (`docker network create modelforge_shared_ollama`,
+# `docker network connect modelforge_shared_ollama ollama`).
+services:
+  runtime-worker:
+    environment:
+      MODELFORGE_RUNTIME_WORKER_OLLAMA_ORIGIN: http://ollama:11434
+      # Host default model kept loaded while the GPU has room (ADR 0062); empty disables the keeper.
+      MODELFORGE_RUNTIME_WORKER_OLLAMA_DEFAULT_MODEL: ${MODELFORGE_OLLAMA_DEFAULT_MODEL:-}
+    networks:
+      - default
+      - shared-ollama
+networks:
+  shared-ollama:
+    external: true
+    name: ${MODELFORGE_SHARED_OLLAMA_NETWORK:-modelforge_shared_ollama}

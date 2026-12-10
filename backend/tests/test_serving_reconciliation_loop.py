@@ -1,5 +1,7 @@
 """Transient infrastructure errors remain visible and do not stop reconciliation."""
 
+import asyncio
+import threading
 import uuid
 from unittest.mock import MagicMock
 
@@ -27,14 +29,17 @@ async def test_transient_failure_logged_safely_and_next_cycle_runs(monkeypatch, 
     logger = MagicMock()
     monkeypatch.setattr(module, "logger", logger)
     calls = 0
+    event_loop = asyncio.get_running_loop()
 
     def reconcile():
         nonlocal calls
         calls += 1
+        assert threading.get_ident() != event_loop_thread
         if calls == 1:
             raise error
-        loop.stop()
+        event_loop.call_soon_threadsafe(loop.stop)
 
+    event_loop_thread = threading.get_ident()
     worker = MagicMock()
     worker.return_value.reconcile.side_effect = reconcile
     monkeypatch.setattr(module, "ServingService", worker)

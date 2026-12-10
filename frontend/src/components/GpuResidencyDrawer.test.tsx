@@ -31,7 +31,7 @@ describe("GPU residency drawer", () => {
   });
 
   it("lists only runtime states reported as loaded and preserves their project model identity", () => {
-    render(<GpuResidencyCard hardware={hardware} deployments={deployments} budgets={budget} budgetsLoaded projects={projects} />);
+    render(<GpuResidencyCard hardware={hardware} deployments={deployments} budgets={budget} deploymentsLoaded budgetsLoaded projects={projects} />);
     fireEvent.click(screen.getByRole("button", { name: /RTX 4080 SUPER/ }));
     const drawer = screen.getByRole("dialog");
     expect(drawer).toHaveTextContent("Exact embedding model");
@@ -43,9 +43,20 @@ describe("GPU residency drawer", () => {
     expect(screen.getByRole("button", { name: /RTX 4080 SUPER/ })).toHaveFocus();
   });
 
+  it("keeps unavailable residency and scheduler data separate from known zero", () => {
+    render(<GpuResidencyCard hardware={hardware} deployments={deployments} deploymentsLoaded={false} budgets={budget} budgetsLoaded={false} projects={projects} />);
+    const gpu = screen.getByRole("button", { name: /RTX 4080 SUPER/ });
+    expect(gpu).toHaveTextContent("Runtimegegevens niet beschikbaar");
+    fireEvent.click(gpu);
+    const drawer = screen.getByRole("dialog");
+    expect(drawer).not.toHaveTextContent("worker-exact");
+    expect(drawer).not.toHaveTextContent("Capaciteitsverdeling");
+    expect(drawer).not.toHaveTextContent("geen geladen runtime");
+  });
+
   it("uses an explicit empty state when every residency is cold", () => {
-    render(<GpuResidencyCard hardware={hardware} deployments={[deployments[1]]} budgets={budget} budgetsLoaded projects={projects} />);
+    render(<GpuResidencyCard hardware={hardware} deployments={[deployments[1]]} budgets={budget} deploymentsLoaded budgetsLoaded projects={projects} />);
     fireEvent.click(screen.getByRole("button", { name: /RTX 4080 SUPER/ }));
-    expect(screen.getByRole("dialog")).toHaveTextContent("Er zijn momenteel geen modellen in GPU-geheugen geladen.");
+    expect(screen.getByRole("dialog")).toHaveTextContent("ModelForge meldt geen geladen runtime voor deze GPU.");
   });
 });

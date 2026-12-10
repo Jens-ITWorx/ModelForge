@@ -1,7 +1,7 @@
 # Canonical's maintained glibc-compatible Python runtime is kept as a named stage so the builder
 # can preserve its passwd/group contract without adding a shell or package manager to the final
 # image.
-FROM ubuntu/python:3.12-24.04@sha256:d5b4c1e1da458c6e10da9d7f42276d8d640ed5a0d87b1cced734a9434c531a62 AS runtime-base
+FROM ubuntu/python:3.12-24.04@sha256:a5d62cd654c7e51cccba6796022406e9fd81e1290ac18a773d9f0f97e8e0df1e AS runtime-base
 
 # The builder is deliberately separate from the runtime. The agent only needs the Python
 # application packages at runtime; a full Debian build environment must not become part of the

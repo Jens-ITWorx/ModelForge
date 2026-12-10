@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 import posixpath
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -46,6 +47,7 @@ from modelforge_api.persistence.runtime_repository import RuntimeRepository
 from modelforge_api.services.audit import AuditWriter
 from modelforge_api.services.registry import RegistryConflict, RegistryError, RegistryNotFound
 from modelforge_api.services.runtime_compatibility import inspect_runtime_support
+from modelforge_api.services.runtime_resources import ollama_resource_failure
 from modelforge_api.settings import Settings
 
 
@@ -150,6 +152,7 @@ class RuntimeService:
                 "adapter": item.runtime_type,
                 "runtime_version": item.runtime_version,
                 "image_digest": item.runtime_image_digest or "",
+                "artifact_sha256": item.artifact_sha256,
                 "version": item.version,
                 "dtype": item.dtype or "bfloat16",
                 "quantization": item.quantization,
@@ -270,6 +273,7 @@ class RuntimeService:
         if not environment or not artifact_set:
             raise RegistryNotFound("runtime environment or artifact set not found")
         if environment.adapter not in {
+            "ollama",
             "sentence_transformers",
             "qwen3_reranker",
             "transformers_trocr",
@@ -288,12 +292,36 @@ class RuntimeService:
         )
         if not weight:
             raise RegistryConflict("runtime profile requires a weight artifact")
+        if environment.adapter == "ollama":
+            parameters = request.launch_parameters
+            identity_keys = {"ollama_model", "ollama_manifest_digest"}
+            if (request.modality != "text_generation" or request.device_policy != "cuda_required"
+                or request.batch_size != 1 or request.concurrency != 1
+                or not 4096 <= request.max_sequence_length <= 8192
+                or not identity_keys <= set(parameters) <= identity_keys | {"ollama_think"}
+                or weight.serialization_format != "gguf"
+                or not re.fullmatch(r"[a-f0-9]{64}", str(parameters.get("ollama_manifest_digest", "")))
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}", str(parameters.get("ollama_model", "")))):
+                raise RegistryConflict("Ollama requires a bounded GPU text profile and exact GGUF identity")
+            think = parameters.get("ollama_think", "low")
+            if not (type(think) is bool or (type(think) is str and think in {"low", "medium", "high"})):
+                raise RegistryConflict("Ollama thinking mode must be a boolean or low, medium, high")
+            if parameters["ollama_model"] != "modelforge-" + parameters["ollama_manifest_digest"] + ":approved":
+                raise RegistryConflict("Ollama requires the digest-derived immutable model alias")
+            if "ollama-manifest.json" not in artifact_set.selected_paths:
+                raise RegistryConflict("Ollama profile requires the verified model manifest artifact")
         config = {
             "max_sequence_length": request.max_sequence_length,
             "batch_size": request.batch_size,
             "environment_variables": request.environment_variables,
         }
         health_contracts = {
+            "text_generation": {
+                "process": "required",
+                "runtime": "required",
+                "model": "functional_text_required",
+                "capability": "assistant.ops@1",
+            },
             "reranking": {
                 "process": "required",
                 "runtime": "required",
@@ -572,9 +600,35 @@ class RuntimeService:
             profile.quantization.lower() in name.lower() for name in files
         ):
             blockers.append("QUANTIZATION_EVIDENCE_MISSING")
-        estimated_peak = int(artifact["total_size_bytes"] * 1.5 + 1024**3)
-        if gpu.get("total_vram_bytes") and estimated_peak >= int(gpu["total_vram_bytes"]):
-            blockers.append("INSUFFICIENT_VRAM_ESTIMATE")
+        if adapter == "ollama":
+            # GGUF compression and runtime/KV allocations do not support the generic multiplier.
+            # Only verified weights give a static lower bound; actual residency remains unproven.
+            minimum_vram = sum(
+                item.size_bytes for _, item in rows
+                if item.artifact_type == "weights" and item.serialization_format == "gguf"
+            )
+            if minimum_vram <= 0:
+                blockers.append("GGUF_WEIGHT_SIZE_UNKNOWN")
+            if gpu.get("total_vram_bytes") and minimum_vram >= int(gpu["total_vram_bytes"]):
+                blockers.append("INSUFFICIENT_VRAM_WEIGHT_LOWER_BOUND")
+            warnings.append("OLLAMA_RUNTIME_OVERHEAD_UNKNOWN_REQUIRES_PROBE")
+            adapter_result.requires_probe = True
+            resource_estimate = {
+                "kind": "lower_bound",
+                "minimum_vram_bytes": minimum_vram,
+                "estimated_peak_vram_bytes": None,
+                "runtime_overhead": "unknown",
+                "method": "verified_gguf_weight_bytes_only",
+            }
+        else:
+            estimated_peak = int(artifact["total_size_bytes"] * 1.5 + 1024**3)
+            if gpu.get("total_vram_bytes") and estimated_peak >= int(gpu["total_vram_bytes"]):
+                blockers.append("INSUFFICIENT_VRAM_ESTIMATE")
+            resource_estimate = {
+                "kind": "estimated",
+                "estimated_peak_vram_bytes": estimated_peak,
+                "method": "artifact_bytes_x_1_5_plus_1GiB_guard",
+            }
         status = "blocked" if blockers else "compatible"
         if adapter_result.requires_probe and not blockers:
             status = "requires_probe"
@@ -585,11 +639,7 @@ class RuntimeService:
                 "runtime_declared_modalities": environment.supported_modalities,
             },
             "locally_proven_support": False,
-            "resource_estimate": {
-                "kind": "estimated",
-                "estimated_peak_vram_bytes": estimated_peak,
-                "method": "artifact_bytes_x_1_5_plus_1GiB_guard",
-            },
+            "resource_estimate": resource_estimate,
         }
         environment_fingerprint = _canonical_hash(
             {
@@ -937,6 +987,12 @@ class RuntimeService:
                 and isinstance(score, float | int)
                 and math.isfinite(float(score))
             )
+        elif modality_probe == "text_generation":
+            output_valid = (
+                environment is not None and environment.adapter == "ollama"
+                and inference.get("output_type") == "assistant_text"
+                and inference.get("output_valid") is True
+            )
         elif modality_probe == "document":
             output_valid = (
                 inference.get("output_type") == "ocr_text" and inference.get("output_valid") is True
@@ -953,7 +1009,7 @@ class RuntimeService:
         failure_code: str | None = None
         health_layers = (
             ("process", "runtime", "model", "capability")
-            if reranking_probe or modality_probe in {"document", "vision", "audio"}
+            if reranking_probe or modality_probe in {"document", "vision", "audio", "text_generation"}
             else (
                 "process",
                 "runtime",
@@ -968,6 +1024,16 @@ class RuntimeService:
             failure_code = "GPU_MEMORY_NOT_RECLAIMED"
         elif request.runtime_facts.get("offline_local_only") is not True:
             failure_code = "OFFLINE_LOAD_VIOLATION"
+        elif environment is not None and environment.adapter == "ollama" and profile is not None:
+            if (request.load_result.get("status") != "passed"
+                or inference.get("status") != "passed"):
+                failure_code = "OLLAMA_RESOURCE_EVIDENCE_INVALID"
+            else:
+                failure_code = ollama_resource_failure(
+                    request.measured_resources, request.runtime_facts, unload,
+                    gpu=self._hardware_facts(node).get("gpu"),
+                    max_sequence_length=profile.profile_config.get("max_sequence_length", 0),
+                )
         if failure_code:
             probe.status = "failed"
             probe.phase = "failed"

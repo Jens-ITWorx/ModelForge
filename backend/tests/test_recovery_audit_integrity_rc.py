@@ -39,6 +39,7 @@ from modelforge_api.services.audit import (
 from modelforge_api.services.recovery import RecoveryError, RecoveryService
 from modelforge_api.services.recovery_fingerprint import (
     ALERT_NOTIFICATION_TABLES,
+    CREATIVE_CPU_TABLES,
     CREATIVE_TABLES,
     CURRENT_TRUTH_TABLES,
     FINGERPRINT_VERSION,
@@ -46,7 +47,6 @@ from modelforge_api.services.recovery_fingerprint import (
     LEGACY_FINGERPRINT_VERSION,
     MANAGED_ACTIVATION_TABLE,
     MANAGED_IDENTITY_TABLES,
-    MAX_ROWS_PER_TABLE,
     MODEL_CHANGE_TABLES,
     MODEL_UPDATE_TABLES,
     PORTFOLIO_TABLES,
@@ -393,6 +393,8 @@ def test_ready_resume_reverifies_even_when_every_phase_duration_is_present(
 ) -> None:
     subject = _service(session, tmp_path)
     _records, checkpoint = _mixed_records()
+    access_check = Mock()
+    subject.engine.verify_runtime_privileges = access_check  # type: ignore[method-assign]
     verifier = Mock(return_value=checkpoint)
     subject._verify_restored_audit_chain = verifier  # type: ignore[method-assign]
     subject._journal = Mock()  # type: ignore[method-assign]
@@ -423,6 +425,7 @@ def test_ready_resume_reverifies_even_when_every_phase_duration_is_present(
     assert result.state == RestoreState.READY.value
     verifier.assert_called_once()
     verified_target = verifier.call_args.args[0]
+    access_check.assert_called_once_with(verified_target)
     assert (verified_target.host, verified_target.database, verified_target.user) == (
         TARGET.host,
         TARGET.database,
@@ -543,7 +546,7 @@ def _fingerprint(
     include_checkpoint: bool,
 ) -> dict[str, object]:
     # These fixtures model schema 0022/0024, before online identities and secrets.
-    table_names = set(classified_tables()) - ALERT_NOTIFICATION_TABLES - PORTFOLIO_TABLES - MODEL_CHANGE_TABLES - CREATIVE_TABLES - SELECTED_COMPARISON_TABLES - MODEL_UPDATE_TABLES - SECRET_TABLES - MANAGED_IDENTITY_TABLES - LAB_EXECUTION_TABLES - {"configuration_state", "configuration_revisions", "project_onboarding"}
+    table_names = set(classified_tables()) - CREATIVE_CPU_TABLES - ALERT_NOTIFICATION_TABLES - PORTFOLIO_TABLES - MODEL_CHANGE_TABLES - CREATIVE_TABLES - SELECTED_COMPARISON_TABLES - MODEL_UPDATE_TABLES - SECRET_TABLES - MANAGED_IDENTITY_TABLES - LAB_EXECUTION_TABLES - {"configuration_state", "configuration_revisions", "project_onboarding"}
     if not include_checkpoint:
         table_names.remove("audit_chain_heads")
     tables: dict[str, object] = {
@@ -586,7 +589,7 @@ def _with_legitimate_reconciliation_delta(
     restored["digest"] = "f" * 64
     restored["unexpected_tables"] = []
     restored["physical_tables"] = sorted(
-        (classified_tables() - ALERT_NOTIFICATION_TABLES - PORTFOLIO_TABLES - MODEL_CHANGE_TABLES - CREATIVE_TABLES - SELECTED_COMPARISON_TABLES - MODEL_UPDATE_TABLES - SECRET_TABLES - MANAGED_IDENTITY_TABLES - LAB_EXECUTION_TABLES - {"configuration_state", "configuration_revisions", "project_onboarding"}) | (CURRENT_TRUTH_TABLES - SECRET_CURRENT_TABLES - {MANAGED_ACTIVATION_TABLE})
+        (classified_tables() - CREATIVE_CPU_TABLES - ALERT_NOTIFICATION_TABLES - PORTFOLIO_TABLES - MODEL_CHANGE_TABLES - CREATIVE_TABLES - SELECTED_COMPARISON_TABLES - MODEL_UPDATE_TABLES - SECRET_TABLES - MANAGED_IDENTITY_TABLES - LAB_EXECUTION_TABLES - {"configuration_state", "configuration_revisions", "project_onboarding"}) | (CURRENT_TRUTH_TABLES - SECRET_CURRENT_TABLES - {MANAGED_ACTIVATION_TABLE})
     )
     tables = restored["tables"]
     assert isinstance(tables, dict)
@@ -797,7 +800,7 @@ def test_bounded_table_fingerprint_can_never_authorize_ready() -> None:
     source_tables = source["tables"]
     assert isinstance(source_tables, dict)
     source_tables["models"] = {
-        "row_count": MAX_ROWS_PER_TABLE,
+        "row_count": 250_000,
         "digest": "7" * 64,
         "status": "BOUNDED",
         "redacted_columns": [],
@@ -810,24 +813,47 @@ def test_bounded_table_fingerprint_can_never_authorize_ready() -> None:
         source, restored, source_schema_revision="20260830_0024"
     )
     assert contract.compatible is False
+    assert contract.reason == "source fingerprint has partial row coverage for models"
 
 
-def test_more_than_250k_rows_is_observed_as_bounded_not_a_complete_digest() -> None:
+def test_large_table_hash_includes_every_row_and_streams_the_query() -> None:
     table = Table("simulated_large_table", MetaData(), Column("value", Integer()))
 
     class SimulatedRows:
         def yield_per(self, _size: int) -> Any:
-            for value in range(MAX_ROWS_PER_TABLE + 1):
+            for value in range(250_000 + 1):
                 yield (value,)
 
     class SimulatedConnection:
-        def execute(self, _statement: Any) -> SimulatedRows:
+        def execute(self, statement: Any) -> SimulatedRows:
+            assert statement.get_execution_options()["yield_per"] == 2_000
             return SimulatedRows()
 
     entry = _table_digest(SimulatedConnection(), table)  # type: ignore[arg-type]
 
-    assert entry["row_count"] == MAX_ROWS_PER_TABLE
-    assert entry["status"] == "BOUNDED"
+    expected = hashlib.sha256()
+    for digest in sorted(hashlib.sha256(_canonical_row((n,))).digest() for n in range(250_001)):
+        expected.update(len(digest).to_bytes(4, "big") + digest)
+    assert entry["row_count"] == 250_001
+    assert entry["status"] == "COMPLETE"
+    assert entry["digest"] == expected.hexdigest()
+
+
+def test_spilled_digests_preserve_duplicates_and_restore_projections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = Table("contracts", MetaData(), Column("serving_generation", Integer()))
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        table.create(connection)
+        connection.execute(table.insert(), [{"serving_generation": n} for n in (2, 1, 2, 3, 1)])
+        expected = _table_digest(connection, table, include_serving_generation=True)
+        monkeypatch.setattr("modelforge_api.services.recovery_fingerprint._ROW_HASH_BATCH_SIZE", 2)
+        result = _table_digest(connection, table, include_serving_generation=True)
+
+    assert result == expected
+    assert result["row_count"] == 5
+    assert result["digest"] != result["serving_generation_projection"]["digest"]
 
 
 def test_length_prefixed_typed_rows_have_no_delimiter_or_null_type_collision() -> None:

@@ -35,7 +35,8 @@ export type CreativeWorkload =
   | "foley_generation"
   | "transcription"
   | "audio_enhancement"
-  | "lip_sync";
+  | "lip_sync"
+  | "lora_training";
 export interface CreativeResourceAllocation {
   allocation_id: string;
   project_id: string;
@@ -335,6 +336,18 @@ export interface ModelInstallationRationale {
   installed_bytes: number; dependencies: InstallationDependency[]; can_delete: boolean;
   deletion_blockers: string[];
 }
+export interface SharedOllamaModel {
+  name: string; status: "in_use" | "unclaimed" | "missing" | "managed";
+  purpose: string | null; consumers: string[]; stored: boolean; digest: string | null;
+  size_bytes: number | null; modified_at: string | null; family: string | null;
+  parameter_size: string | null; quantization: string | null; resident: boolean;
+  resident_vram_bytes: number | null; resident_until: string | null;
+}
+export interface SharedOllamaNode {
+  node_id: string; node_name: string; observed_at: string | null; received_at: string | null;
+  reachable: boolean | null; stored_bytes: number; models: SharedOllamaModel[];
+}
+export interface SharedOllamaEstate { retention_seconds: number; nodes: SharedOllamaNode[] }
 export interface SchedulerBudget {
   compute_node_id: string; node_name: string; accelerator_id: string;
   accelerator_uuid: string; accelerator_name: string; total_vram_bytes: number;

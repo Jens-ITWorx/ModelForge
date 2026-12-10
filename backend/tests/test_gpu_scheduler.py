@@ -201,3 +201,75 @@ def test_hysteresis_requires_sustained_candidate_and_prevents_flapping() -> None
         hysteresis.observe(PressureState.NORMAL, start + timedelta(seconds=91), 30)
         is PressureState.NORMAL
     )
+
+
+@pytest.mark.parametrize("resident", [True, False])
+def test_exclusive_external_reservation_queues_even_a_resident_hit(resident: bool) -> None:
+    decision = plan_placement(
+        request(is_resident=resident, priority="production"), accounting(4 * GIB), [], POLICY
+    )
+    assert decision.verdict is PlacementVerdict.ADMIT
+    held = plan_placement(
+        request(is_resident=resident, priority="production", exclusive_reservation=True),
+        accounting(4 * GIB),
+        [],
+        POLICY,
+    )
+    assert held.verdict is PlacementVerdict.QUEUE
+    assert held.reason_codes == ("EXCLUSIVE_EXTERNAL_RESERVATION",)
+    assert held.evictions == ()
+
+
+def test_exclusive_external_reservation_rejects_when_queue_is_full() -> None:
+    held = plan_placement(
+        request(exclusive_reservation=True),
+        accounting(4 * GIB),
+        [],
+        POLICY,
+        global_queue_depth=POLICY.global_queue_limit,
+    )
+    assert held.verdict is PlacementVerdict.REJECT_CAPACITY
+    assert held.reason_codes == ("QUEUE_FULL",)
+
+
+def test_freshly_released_vram_queues_instead_of_refusing() -> None:
+    from dataclasses import replace
+
+    # Telemetry still counts 14 GiB a just-unloaded runtime held; nothing else is resident.
+    lagging = accounting(14 * GIB)
+    refused = plan_placement(
+        request(priority="production", required_bytes=8 * GIB), lagging, [], POLICY
+    )
+    assert refused.verdict is PlacementVerdict.REJECT_CAPACITY
+    assert list(refused.reason_codes) == ["INSUFFICIENT_SCHEDULABLE_VRAM"]
+
+    settling = plan_placement(
+        request(priority="production", required_bytes=8 * GIB),
+        replace(lagging, measurement_settling=True),
+        [],
+        POLICY,
+    )
+    assert settling.verdict is PlacementVerdict.QUEUE
+    assert list(settling.reason_codes) == ["VRAM_RELEASE_SETTLING"]
+
+
+def test_settling_never_turns_a_health_or_policy_refusal_into_a_queue() -> None:
+    from dataclasses import replace
+
+    snapshot = replace(accounting(14 * GIB), measurement_settling=True)
+    stale = plan_placement(request(envelope_stale=True), snapshot, [], POLICY)
+    assert stale.verdict is PlacementVerdict.REJECT_HEALTH
+
+
+def test_settling_never_lifts_a_full_queue_or_an_exclusive_reservation() -> None:
+    from dataclasses import replace
+
+    held = plan_placement(
+        request(exclusive_reservation=True),
+        replace(accounting(4 * GIB), measurement_settling=True),
+        [],
+        POLICY,
+        global_queue_depth=POLICY.global_queue_limit,
+    )
+    assert held.verdict is PlacementVerdict.REJECT_CAPACITY
+    assert held.reason_codes == ("QUEUE_FULL",)

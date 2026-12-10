@@ -66,7 +66,9 @@ class IdentityDatabase:
         )
         return config
 
-    def archive(self, path: Path, *, restore: bool = False) -> None:
+    def archive(
+        self, path: Path, *, restore: bool = False, without_privileges: bool = False,
+    ) -> None:
         owner = self.restored_owner if restore else self.owner
         host = (
             "127.0.0.1" if os.getenv("MODELFORGE_TEST_POSTGRES_CONTAINER")
@@ -74,6 +76,8 @@ class IdentityDatabase:
         )
         args = ["--host", host, "--port", str(owner.port or 5432), "--username",
                 owner.username or "modelforge", "--dbname", owner.database or ""]
+        if without_privileges:
+            args.extend(["--no-owner", "--no-privileges"])
         _database_tool(
             "pg_restore" if restore else "pg_dump",
             [*args, "--exit-on-error" if restore else "--format=custom"],
@@ -148,7 +152,7 @@ def test_managed_identity_upgrade_prior_dump_restore_and_least_privilege(
         source = semantic_fingerprint(session.connection())
     archive = tmp_path / "pre-managed-identities.dump"
     database.archive(archive)
-    alembic.upgrade(config, "head")
+    alembic.upgrade(config, CURRENT)
     with Session(database.runtime) as session:
         assert session.scalar(text("SELECT version_num FROM alembic_version")) == CURRENT
         assert session.scalar(select(ManagedOperatorState.revision)) == 0
@@ -157,7 +161,7 @@ def test_managed_identity_upgrade_prior_dump_restore_and_least_privilege(
         assert comparison.compatible
         assert audit_fingerprint_differences_are_compatible(source, current, comparison)
     alembic.downgrade(config, PRIOR)
-    alembic.upgrade(config, "head")
+    alembic.upgrade(config, CURRENT)
     _create(database.runtime, "qualified-admin")
     with database.runtime.connect() as connection:
         role = connection.execute(text(
@@ -182,7 +186,7 @@ def test_managed_identity_upgrade_prior_dump_restore_and_least_privilege(
         restored = semantic_fingerprint(connection)
         assert restored["tables"] == source["tables"]
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == PRIOR
-    alembic.upgrade(database.migration(restored=True), "head")
+    alembic.upgrade(database.migration(restored=True), CURRENT)
     with database.restored_runtime.connect() as connection:
         restored = semantic_fingerprint(connection)
         comparison = fingerprint_compatibility(source, restored, source_schema_revision=PRIOR)

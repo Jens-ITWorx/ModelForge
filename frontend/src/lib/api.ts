@@ -2,7 +2,7 @@ import type { BenchmarkRunCreate, BenchmarkRunHistoryPage, BenchmarkRunResponse,
 import type { CreativeResourceAllocation, CreativeResourceAllocationPage, CreativeResourceBindingPage, CreativeResourceReconcile } from "../types";
 import type { SelectedComparison, SelectedComparisonCreate, SelectedModelReplacementPreview, CapabilityExperiment } from "../types";
 import type { ModelUpdateMonitor, ModelUpdateNotice, ModelUpdateWatch } from "../types";
-import type { SecretSlotCatalog, SecretSlotMetadata, SecretSlotMutation } from "../types";
+import type { SecretSlotCatalog, SecretSlotMetadata, SecretSlotMutation, SharedOllamaEstate } from "../types";
 import type { ManagedOperatorCatalog, ManagedOperatorChanged, ManagedOperatorIssued, ManagedOperatorRole } from "../types";
 import type { AdvisorRecommendation, ArtifactJob, ArtifactSet, CapabilityDeployment, CapabilityContractRecord, CapabilityEstate, CompatibilityAssessment, DeploymentCandidate, DerivedArtifact, DiscoveryAssessment, DiscoveryCandidate, DownloadPlan, EmbeddingMigration, EnrollmentCreated, EnrollmentRequest, EnrollmentSummary, EvaluationCaseResult, EvaluationComparison, EvaluationRun, EvaluationSuite, ExecutionApproval, GatewayInvokeResponse, GatewayRequest, HardwareState, ModelArtifact, ModelComparison, ModelInstallationRationale, ModelRevision, ModelSummary, NodeCredentialCreated, NodeDecommissionPreview, NodeDecommissionResult, NodeLifecycleChange, NodeLifecyclePreview, NodeLifecycleResult, OCRInvokeResponse, Page, PlacementPlan, ProductionApproval, ProductionApprovalCreate, ProjectIntegration, ProjectSummary, RerankingRun, RetrievalCandidatePool, RetrievalPipelineIdentity, RuntimeEnvironment, RuntimeProbe, RuntimeProfile, SchedulerBudget, SchedulerPolicy, ServiceClient, ServiceClientCreated, SpeechTranscriptionResponse, StorageRoot, SystemMetadata, UpstreamSnapshot, VisionEmbeddingResponse } from "../types";
 import type { CleanupPlan, LifecycleApproval, LifecycleEvent, LifecycleOperation, LifecyclePolicy, LifecycleSubject, PromotionPlan, RetentionPolicy } from "../types";
@@ -400,6 +400,7 @@ export const api = {
   capabilityDeployments: () => getJson<CapabilityDeployment[]>("/api/v1/capability-deployments"),
   capabilityEstate: () => getJson<CapabilityEstate[]>("/api/v1/capability-estate"),
   installationRationale: () => getJson<ModelInstallationRationale[]>("/api/v1/models/installation-rationale"),
+  sharedOllama: () => getJson<SharedOllamaEstate>("/api/v1/models/shared-ollama"),
   scheduler: () => getJson<SchedulerBudget[]>("/api/v1/scheduler"),
   schedulerPolicy: (adminToken: string) => adminRequestJson<SchedulerPolicy>("/api/v1/admin/scheduler/policy", adminToken),
   updateSchedulerPolicy: (labPaused: boolean, adminToken: string) => adminRequestJson<SchedulerPolicy>("/api/v1/admin/scheduler/policy", adminToken, { method: "PUT", body: JSON.stringify({ lab_paused: labPaused }) }),

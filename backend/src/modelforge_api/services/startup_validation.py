@@ -39,7 +39,7 @@ MINIMUM_OPERATOR_KEY_LENGTH = 32
 AUDIT_RUNTIME_ROLE = "modelforge_runtime"
 AUDIT_OWNER_ROLE = "modelforge"
 
-AUDIT_RUNTIME_BOUNDARY_SQL = """
+_AUDIT_ROLE_CATALOG = """
 with append_function as (
     select procedure.oid, procedure.proowner, procedure.prosecdef,
            procedure.prosrc,
@@ -60,18 +60,18 @@ with append_function as (
       and pg_catalog.pg_get_function_identity_arguments(procedure.oid) = ''
       and procedure.prokind = 'f'
 )
-select current_user as current_role,
-       session_user as session_role,
+select role.rolname as current_role,
+       {session_role} as session_role,
        role.rolsuper as current_role_superuser,
        role.rolcreaterole as current_role_createrole,
        role.rolcreatedb as current_role_createdb,
        role.rolreplication as current_role_replication,
        role.rolbypassrls as current_role_bypassrls,
        role.rolinherit as current_role_inherit,
-       pg_catalog.pg_has_role(current_user, 'modelforge', 'member') as owner_member,
+       pg_catalog.pg_has_role(role.rolname, 'modelforge', 'member') as owner_member,
        (select count(*) from pg_catalog.pg_auth_members as membership
         join pg_catalog.pg_roles as member on member.oid = membership.member
-        where member.rolname = current_user) as runtime_membership_count,
+        where member.rolname = role.rolname) as runtime_membership_count,
        (select count(*) from pg_catalog.pg_class as relation
         join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
         where namespace.nspname = 'public'
@@ -81,23 +81,23 @@ select current_user as current_role,
         join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
         where namespace.nspname = 'public'
           and relation.relname in ('audit_events', 'audit_chain_heads')
-          and pg_catalog.pg_get_userbyid(relation.relowner) = current_user) as runtime_owned_table_count,
-       pg_catalog.pg_get_userbyid(database.datdba) = current_user as runtime_owns_database,
-       pg_catalog.pg_get_userbyid(public_schema.nspowner) = current_user as runtime_owns_public_schema,
-       pg_catalog.has_table_privilege(current_user, 'public.audit_events', 'SELECT')
-         and pg_catalog.has_table_privilege(current_user, 'public.audit_chain_heads', 'SELECT')
+          and pg_catalog.pg_get_userbyid(relation.relowner) = role.rolname) as runtime_owned_table_count,
+       pg_catalog.pg_get_userbyid(database.datdba) = role.rolname as runtime_owns_database,
+       pg_catalog.pg_get_userbyid(public_schema.nspowner) = role.rolname as runtime_owns_public_schema,
+       pg_catalog.has_table_privilege(role.rolname, 'public.audit_events', 'SELECT')
+         and pg_catalog.has_table_privilege(role.rolname, 'public.audit_chain_heads', 'SELECT')
          as audit_select,
        pg_catalog.has_table_privilege(
-           current_user, 'public.audit_events',
+           role.rolname, 'public.audit_events',
            'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
        ) or pg_catalog.has_table_privilege(
-           current_user, 'public.audit_chain_heads',
+           role.rolname, 'public.audit_chain_heads',
            'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
        ) as forbidden_audit_table_privilege,
-       pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE')
-         or pg_catalog.has_schema_privilege(current_user, 'modelforge_audit', 'CREATE')
+       pg_catalog.has_schema_privilege(role.rolname, 'public', 'CREATE')
+         or pg_catalog.has_schema_privilege(role.rolname, 'modelforge_audit', 'CREATE')
          as forbidden_schema_create,
-       pg_catalog.has_database_privilege(current_user, pg_catalog.current_database(), 'CREATE,TEMP')
+       pg_catalog.has_database_privilege(role.rolname, pg_catalog.current_database(), 'CREATE,TEMP')
          as forbidden_database_privilege,
        (select count(*) = 1 from append_function) as append_exists,
        coalesce((select pg_catalog.pg_get_userbyid(proowner) = 'modelforge'
@@ -110,7 +110,7 @@ select current_user as current_role,
                  ) = 'c9154911f1b1b70f77fe2642de156c98358cd0423f0c3e2a75bc4f1ee4409a86'
                  from append_function), false)
          as append_body_exact,
-       coalesce((select pg_catalog.has_function_privilege(current_user, oid, 'EXECUTE')
+       coalesce((select pg_catalog.has_function_privilege(role.rolname, oid, 'EXECUTE')
                  from append_function), false) as runtime_append_execute,
        coalesce((select exists (
            select 1
@@ -131,7 +131,7 @@ select current_user as current_role,
                  ) = '8af5fc31f3b2c729445baaae902eccd9cb3d70b257d0a19e6399f538ee43c6bf'
                  from guard_function), false)
          as guard_body_exact,
-       coalesce((select not pg_catalog.has_function_privilege(current_user, oid, 'EXECUTE')
+       coalesce((select not pg_catalog.has_function_privilege(role.rolname, oid, 'EXECUTE')
                  from guard_function), false) as runtime_cannot_execute_guard,
        (select count(*) from pg_catalog.pg_trigger as trigger
         join pg_catalog.pg_class as relation on relation.oid = trigger.tgrelid
@@ -160,13 +160,21 @@ select current_user as current_role,
         join pg_catalog.pg_namespace as namespace on namespace.oid = procedure.pronamespace
         where namespace.nspname not in ('pg_catalog', 'information_schema')
           and procedure.oid <> coalesce((select oid from append_function), 0)
-          and pg_catalog.has_function_privilege(current_user, procedure.oid, 'EXECUTE'))
+          and pg_catalog.has_function_privilege(role.rolname, procedure.oid, 'EXECUTE'))
          as unexpected_function_execute_count
 from pg_catalog.pg_roles as role
 join pg_catalog.pg_database as database on database.datname = pg_catalog.current_database()
 join pg_catalog.pg_namespace as public_schema on public_schema.nspname = 'public'
-where role.rolname = current_user
+where role.rolname = {role}
 """
+
+# Startup must check the authenticated caller. Restore checks the catalog for the provisioned
+# runtime role as the isolated database owner before committing any grants.
+AUDIT_RUNTIME_BOUNDARY_SQL = _AUDIT_ROLE_CATALOG.format(role="current_user", session_role="session_user")
+RESTORED_RUNTIME_BOUNDARY_SQL = _AUDIT_ROLE_CATALOG.format(
+    role="'modelforge_runtime'", session_role="role.rolname",
+)
+
 
 
 class StartupFailureCode(StrEnum):
@@ -316,7 +324,7 @@ def _validate_writable_root(report: ValidationReport, setting: str, value: Path)
         )
 
 
-def validate_settings(settings: Settings) -> ValidationReport:
+def validate_settings(settings: Settings, *, check_storage: bool = True) -> ValidationReport:
     """Everything checkable without touching the database."""
 
     report = ValidationReport()
@@ -428,12 +436,13 @@ def validate_settings(settings: Settings) -> ValidationReport:
                 "restores may overwrite the live database; keep this off outside a rehearsal",
             )
 
-    for setting, value in (
-        ("MODELFORGE_ARTIFACT_ROOT", Path(settings.artifact_root)),
-        ("MODELFORGE_QUARANTINE_ROOT", Path(settings.quarantine_root)),
-        ("MODELFORGE_BACKUP_ROOT", settings.backup_root),
-    ):
-        _validate_writable_root(report, setting, value)
+    if check_storage:
+        for setting, value in (
+            ("MODELFORGE_ARTIFACT_ROOT", Path(settings.artifact_root)),
+            ("MODELFORGE_QUARANTINE_ROOT", Path(settings.quarantine_root)),
+            ("MODELFORGE_BACKUP_ROOT", settings.backup_root),
+        ):
+            _validate_writable_root(report, setting, value)
 
     # A reserve that consumes the whole device leaves nothing schedulable, which presents as
     # "no eligible node" forever rather than as the misconfiguration it is.

@@ -1081,6 +1081,11 @@ class WhisperAdapter(_CudaTransformersAdapter):
 def adapter_for(name: str) -> RuntimeAdapter:
     from modelforge_runtime_worker.probe import ProbeFailure
 
+    if name == "ollama":
+        from modelforge_runtime_worker.ollama_assistant import OllamaAssistantAdapter
+
+        return OllamaAssistantAdapter()
+
     if name == "sentence_transformers":
         return SentenceTransformersAdapter()
     if name == "qwen3_reranker":

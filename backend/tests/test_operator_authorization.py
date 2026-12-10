@@ -32,10 +32,12 @@ from modelforge_api.api.request_limits import MAX_CONSECUTIVE_EMPTY_REQUEST_EVEN
 from modelforge_api.api.routes.acquisition import get_acquisition_service
 from modelforge_api.api.routes.agent import authenticated_node, get_agent_service
 from modelforge_api.api.routes.external_creative import creative_client
+from modelforge_api.api.routes.external_creative_cpu import creative_cpu_client
 from modelforge_api.api.routes.hardware import get_hardware_service
 from modelforge_api.api.routes.registry import get_registry_service
 from modelforge_api.api.routes.runtime import get_runtime_service
 from modelforge_api.api.routes.serving import (
+    authenticate_assistant_client,
     authenticate_check_client,
     authenticate_document_ocr_client,
     authenticate_rag_embedding_client,
@@ -366,6 +368,7 @@ TARGET_MUTATION_POLICIES = {
 
 
 DEPENDENCY_POLICIES = {
+    authenticate_assistant_client: "capability_client",
     authenticate_check_client: "capability_client",
     require_viewer: "viewer",
     require_operator: "operator",
@@ -377,9 +380,11 @@ DEPENDENCY_POLICIES = {
     authenticate_vision_embedding_client: "capability_client",
     authenticate_speech_transcription_client: "capability_client",
     creative_client: "capability_client",
+    creative_cpu_client: "capability_client",
 }
 
 CAPABILITY_AUTHENTICATORS = {
+    authenticate_assistant_client,
     authenticate_check_client,
     authenticate_rag_embedding_client,
     authenticate_rag_reranking_client,
@@ -387,21 +392,26 @@ CAPABILITY_AUTHENTICATORS = {
     authenticate_vision_embedding_client,
     authenticate_speech_transcription_client,
     creative_client,
+    creative_cpu_client,
 }
 
 CAPABILITY_AUTHENTICATOR_SCOPES = {
+    authenticate_assistant_client: "assistant.ops@1",
     authenticate_rag_embedding_client: "rag.embedding@1",
     authenticate_rag_reranking_client: "rag.reranking@1",
     authenticate_document_ocr_client: "document.ocr@1",
     authenticate_vision_embedding_client: "vision.embedding@1",
     authenticate_speech_transcription_client: "speech.transcription@1",
     creative_client: "creative.resource@1",
+    creative_cpu_client: "creative.cpu.resource@1",
 }
 
 EXPECTED_CAPABILITY_AUTHENTICATORS = {
     ("GET", "/api/v1/selected-model-comparisons/assigned"): authenticate_rag_embedding_client,
     **{("POST", f"/api/v1/selected-model-comparisons/{{comparison_id}}/{action}"): authenticate_rag_embedding_client
        for action in ("claim", "progress", "result", "finish")},
+    ("GET", "/api/v1/capabilities/assistant.ops@1/check"): authenticate_assistant_client,
+    ("POST", "/api/v1/capabilities/assistant.ops@1/invoke"): authenticate_assistant_client,
     **{("GET", f"/api/v1/capabilities/{capability}/check"): authenticate_check_client for capability in (
         "rag.embedding@1", "rag.reranking@1", "document.ocr@1", "vision.embedding@1", "speech.transcription@1",
     )},
@@ -428,6 +438,14 @@ EXPECTED_CAPABILITY_AUTHENTICATORS = {
     ("POST", "/api/v1/capabilities/creative.resource@1/allocations/{allocation_id}/release"): creative_client,
     ("POST", "/api/v1/capabilities/creative.resource@1/allocations/{allocation_id}/uncertain"): creative_client,
     ("POST", "/api/v1/capabilities/creative.resource@1/profiles/observations"): creative_client,
+    ("POST", "/api/v1/capabilities/creative.cpu.resource@1/allocations"): creative_cpu_client,
+    ("GET", "/api/v1/capabilities/creative.cpu.resource@1/allocations/lookup"): creative_cpu_client,
+    ("GET", "/api/v1/capabilities/creative.cpu.resource@1/allocations/{allocation_id}"): creative_cpu_client,
+    ("POST", "/api/v1/capabilities/creative.cpu.resource@1/allocations/{allocation_id}/heartbeat"): creative_cpu_client,
+    ("POST", "/api/v1/capabilities/creative.cpu.resource@1/allocations/{allocation_id}/uncertain"): creative_cpu_client,
+    ("POST", "/api/v1/capabilities/creative.cpu.resource@1/allocations/{allocation_id}/completion"): creative_cpu_client,
+    ("GET", "/api/v1/capabilities/creative.cpu.resource@1/allocations/{allocation_id}/completion"): creative_cpu_client,
+    ("POST", "/api/v1/capabilities/creative.cpu.resource@1/allocations/{allocation_id}/release"): creative_cpu_client,
 }
 
 
@@ -500,6 +518,7 @@ def test_only_contractual_routes_bypass_the_control_plane_boundary() -> None:
         ("POST", "/api/v1/agent/heartbeat"),
         ("PUT", "/api/v1/agent/inventory"),
         ("PUT", "/api/v1/agent/telemetry"),
+        ("PUT", "/api/v1/agent/ollama-inventory"),
         ("GET", "/api/v1/agent/artifact-jobs/next"),
         ("POST", "/api/v1/agent/artifact-jobs/{job_id}/progress"),
         ("POST", "/api/v1/agent/artifact-jobs/{job_id}/complete"),
@@ -514,6 +533,7 @@ def test_only_contractual_routes_bypass_the_control_plane_boundary() -> None:
         ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancellation"),
         ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancelled"),
         ("POST", "/api/v1/agent/serving-state"),
+        ("GET", "/api/v1/agent/external-creative/demand"),
     }
     for action in ("cancellation", "cancelled"):
         assert access_boundary_for_request(

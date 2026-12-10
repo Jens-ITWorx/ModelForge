@@ -14,6 +14,7 @@ from modelforge_api.domain.contracts import (
     PolicyDefaults,
     ProjectManifest,
 )
+from modelforge_api.domain.ollama_estate import SharedOllamaManifest
 from modelforge_api.settings import get_settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -95,6 +96,20 @@ class ManifestRegistry:
                         f"{project.project.id}/{key} must declare reindex migration support"
                     )
         return manifests
+
+    def shared_ollama(self) -> SharedOllamaManifest:
+        return cast("SharedOllamaManifest", self._memoised("shared_ollama", self._shared_ollama))
+
+    def _shared_ollama(self) -> SharedOllamaManifest:
+        # Optional: an installation without directly-used Ollama models declares nothing.
+        path = self.config_root / "estate" / "shared-ollama.yaml"
+        if not path.is_file():
+            return SharedOllamaManifest()
+        manifest = SharedOllamaManifest.model_validate(self._read_yaml(path))
+        names = [item.name for item in manifest.models]
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate shared Ollama model declaration")
+        return manifest
 
     def candidates(self) -> CandidateRegistryManifest:
         return cast("CandidateRegistryManifest", self._memoised("candidates", self._candidates))

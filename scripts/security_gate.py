@@ -45,7 +45,7 @@ BUILD_TOOLCHAIN_CONTAINER_PATH: Final = "/tmp/modelforge-build-toolchain.lock"
 BUILD_TOOLCHAIN_PINS: Final = {
     "editables": "0.5",
     "hatchling": "1.32.4",
-    "msgpack": "1.2.2",
+    "msgpack": "1.2.3",
     "packaging": "26.3",
     "pathspec": "1.1.1",
     "pip": "26.2.1",
@@ -121,9 +121,9 @@ IMAGE_NON_PYPI_AUDIT_EXCEPTIONS: Final = {
         "conda-libmamba-solver": "25.3.0",
         "libmambapy": "2.1.1",
         "menuinst": "2.2.0",
-        "torch": "2.7.1+cu128",
-        "torchaudio": "2.7.1+cu128",
-        "torchvision": "0.22.1+cu128",
+        "torch": "2.10.0+cu128",
+        "torchaudio": "2.10.0+cu128",
+        "torchvision": "0.25.0+cu128",
     },
 }
 WEB_SECURITY_ORIGIN: Final = "https://security-scan.invalid"

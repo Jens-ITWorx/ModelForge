@@ -72,6 +72,9 @@ class RegistryRepository:
             .options(selectinload(Model.revisions).selectinload(ModelRevision.artifacts))
         )
 
+    def model_exists(self, model_id: uuid.UUID) -> bool:
+        return self.session.scalar(select(Model.id).where(Model.id == model_id)) is not None
+
     def model_by_key(self, key: str) -> Model | None:
         return self.session.scalar(select(Model).where(Model.key == key))
 
@@ -89,14 +92,26 @@ class RegistryRepository:
             )
         )
 
-    def revisions(self, model_id: uuid.UUID) -> list[ModelRevision]:
-        return list(
+    def page_revisions(
+        self, model_id: uuid.UUID, *, page: int, page_size: int
+    ) -> tuple[list[ModelRevision], int]:
+        filters = ModelRevision.model_id == model_id
+        total = int(
+            self.session.scalar(
+                select(func.count()).select_from(ModelRevision).where(filters)
+            )
+            or 0
+        )
+        items = list(
             self.session.scalars(
                 select(ModelRevision)
-                .where(ModelRevision.model_id == model_id)
-                .order_by(ModelRevision.discovered_at.desc())
+                .where(filters)
+                .order_by(ModelRevision.discovered_at.desc(), ModelRevision.id.asc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
             )
         )
+        return items, total
 
     def artifact(self, artifact_id: uuid.UUID) -> ModelArtifact | None:
         return self.session.scalar(
@@ -112,15 +127,27 @@ class RegistryRepository:
             )
         )
 
-    def artifacts(self, revision_id: uuid.UUID) -> list[ModelArtifact]:
-        return list(
+    def page_artifacts(
+        self, revision_id: uuid.UUID, *, page: int, page_size: int
+    ) -> tuple[list[ModelArtifact], int]:
+        filters = ModelArtifact.revision_id == revision_id
+        total = int(
+            self.session.scalar(
+                select(func.count()).select_from(ModelArtifact).where(filters)
+            )
+            or 0
+        )
+        items = list(
             self.session.scalars(
                 select(ModelArtifact)
-                .where(ModelArtifact.revision_id == revision_id)
+                .where(filters)
                 .options(selectinload(ModelArtifact.locations))
-                .order_by(ModelArtifact.filename)
+                .order_by(ModelArtifact.filename, ModelArtifact.id.asc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
             )
         )
+        return items, total
 
     def derived(self, derived_id: uuid.UUID) -> DerivedArtifact | None:
         return self.session.scalar(
@@ -132,18 +159,30 @@ class RegistryRepository:
             )
         )
 
-    def derived_for_revision(self, revision_id: uuid.UUID) -> list[DerivedArtifact]:
-        return list(
+    def page_derived_artifacts(
+        self, revision_id: uuid.UUID, *, page: int, page_size: int
+    ) -> tuple[list[DerivedArtifact], int]:
+        filters = DerivedArtifact.revision_id == revision_id
+        total = int(
+            self.session.scalar(
+                select(func.count()).select_from(DerivedArtifact).where(filters)
+            )
+            or 0
+        )
+        items = list(
             self.session.scalars(
                 select(DerivedArtifact)
-                .where(DerivedArtifact.revision_id == revision_id)
+                .where(filters)
                 .options(
                     selectinload(DerivedArtifact.source_artifacts),
                     selectinload(DerivedArtifact.locations),
                 )
-                .order_by(DerivedArtifact.filename)
+                .order_by(DerivedArtifact.filename, DerivedArtifact.id.asc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
             )
         )
+        return items, total
 
     def derived_sources(self, derived_id: uuid.UUID) -> list[DerivedArtifactSource]:
         return list(

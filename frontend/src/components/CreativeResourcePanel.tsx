@@ -31,6 +31,7 @@ const workloadLabels: Record<CreativeWorkload, string> = {
   transcription: "Speech transcription",
   audio_enhancement: "Audio cleanup",
   lip_sync: "Lip sync",
+  lora_training: "LoRA training (background)",
 };
 
 function workloadLabel(workload: CreativeWorkload): string {

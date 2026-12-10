@@ -1,4 +1,4 @@
-FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime@sha256:c16f4c749e2d9e96878875cdf6cc45cddda1d1a36fddd371dd6f2360f1b6e2a2
+FROM pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime@sha256:b85566342b86d13a67712e9315d40cdc2dad7f8d86df1aff3831f80835edbcca
 
 ARG MODELFORGE_VERSION=0.0.0
 ARG MODELFORGE_COMMIT=""
@@ -25,13 +25,18 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 WORKDIR /build
 COPY config/security/build-toolchain.lock /tmp/modelforge-build-toolchain.lock
 COPY runtime-worker ./runtime-worker
-RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
-        --index-url https://pypi.org/simple -r /tmp/modelforge-build-toolchain.lock \
-    && apt-get update \
+# The upstream image installs its CUDA Python wheels in /usr/local and also carries Ubuntu's
+# packaging tools in /usr. Remove the latter with dpkg before updating upstream's wheels with pip.
+RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes \
+    && DEBIAN_FRONTEND=noninteractive apt-get purge --yes linux-libc-dev python3-pip python3-wheel python3-setuptools \
+    && rm -rf /var/lib/apt/lists/*
+# spin is an upstream scientific-package development CLI with its own click constraint.
+RUN export PIP_BREAK_SYSTEM_PACKAGES=1 \
+    && python -m pip uninstall --yes spin uv \
+    && python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
+        --index-url https://pypi.org/simple -r /tmp/modelforge-build-toolchain.lock \
     && python -m pip install --no-cache-dir --no-build-isolation './runtime-worker[inference]' \
-    && DEBIAN_FRONTEND=noninteractive apt-get purge --yes linux-libc-dev \
-    && rm -rf /var/lib/apt/lists/* \
     && pip check \
     && python -m pip uninstall --yes pip setuptools wheel editables hatchling pathspec pluggy \
         tomlkit trove-classifiers \
@@ -45,4 +50,5 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: \
 
 USER modelforge-runtime
 WORKDIR /app
+RUN python -c "import os, torch, sentence_transformers, modelforge_runtime_worker.main; assert os.getuid() != 0 and os.getgid() != 101 and 101 in os.getgroups(); assert torch.version.cuda == '12.8'"
 CMD ["modelforge-runtime-worker"]

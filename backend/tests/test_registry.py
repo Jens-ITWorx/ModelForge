@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from http_contract_fakes import isolated_http_contract  # noqa: F401 - opt-in pytest fixture
 from pydantic import SecretStr
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -25,7 +27,16 @@ from modelforge_api.domain.registry import (
     StorageRootObservation,
 )
 from modelforge_api.main import app
-from modelforge_api.persistence.models import AuditEvent, Base, ComputeNode, Model, ModelRevision
+from modelforge_api.persistence.models import (
+    AuditEvent,
+    Base,
+    ComputeNode,
+    DerivedArtifact,
+    DerivedArtifactSource,
+    Model,
+    ModelArtifact,
+    ModelRevision,
+)
 from modelforge_api.services.manifest_registry import ManifestRegistry
 from modelforge_api.services.registry import (
     RegistryConflict,
@@ -346,3 +357,186 @@ def test_typed_paginated_api_and_structured_delete_conflict() -> None:
                 assert details[0]["relation"] == "revision"
         finally:
             app.dependency_overrides.clear()
+
+
+def test_child_registry_lists_page_in_sql_with_total_and_stable_order() -> None:
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        service = RegistryService(session)
+        model = create_model(service, key="paged-registry-test")
+        timestamp = datetime(2026, 1, 1, tzinfo=UTC)
+        revisions = [
+            ModelRevision(
+                id=uuid.UUID(int=index + 1),
+                model_id=model.id,
+                upstream_revision=f"release-{index:03d}",
+                resolved_commit_sha=f"{index + 1:040x}",
+                metadata_snapshot={},
+                discovered_at=timestamp,
+                immutable_at=timestamp,
+            )
+            for index in range(101)
+        ]
+        artifacts = [
+            ModelArtifact(
+                id=uuid.UUID(int=1000 + index),
+                revision_id=revisions[0].id,
+                filename=f"artifact-{index // 10:02d}.bin",
+                artifact_type="weights",
+                serialization_format="raw",
+                storage_uri=None,
+                sha256=f"{index + 1:064x}",
+                size_bytes=index,
+                security_status="unverified",
+                license_status="unknown",
+                status="remote",
+                verification_details={},
+                quarantined=True,
+                immutable_at=timestamp,
+            )
+            for index in range(101)
+        ]
+        derived_artifacts = [
+            DerivedArtifact(
+                id=uuid.UUID(int=2000 + index),
+                source_artifact_id=artifacts[0].id,
+                revision_id=revisions[0].id,
+                filename=f"derived-{index // 7:02d}.bin",
+                artifact_type="weights",
+                transformation_type="format_conversion",
+                storage_uri=None,
+                sha256=f"{index + 1001:064x}",
+                size_bytes=index,
+                derivation_tool="converter",
+                derivation_tool_version="1.0",
+                derivation_arguments={},
+                environment_snapshot={},
+                status="remote",
+                verification_details={},
+                immutable_at=timestamp,
+            )
+            for index in range(101)
+        ]
+        session.add_all([*revisions, *artifacts, *derived_artifacts])
+        session.add_all(
+            DerivedArtifactSource(
+                derived_artifact_id=item.id,
+                source_artifact_id=artifacts[0].id,
+                ordinal=0,
+                source_sha256=artifacts[0].sha256,
+            )
+            for item in derived_artifacts
+        )
+        session.commit()
+        revision_id = revisions[0].id
+        revision_ids = [str(item.id) for item in sorted(revisions, key=lambda item: item.id.int)]
+        artifact_ids = [
+            str(item.id)
+            for item in sorted(artifacts, key=lambda item: (item.filename, item.id.int))
+        ]
+        derived_ids = [
+            str(item.id)
+            for item in sorted(
+                derived_artifacts, key=lambda item: (item.filename, item.id.int)
+            )
+        ]
+        session.expunge_all()
+
+        settings = Settings(
+            _env_file=None,
+            operator_api_key=SecretStr(_test_operator_credential()),
+        )
+        app.dependency_overrides[get_registry_service] = lambda: service
+        app.dependency_overrides[get_settings] = lambda: settings
+        statements: list[str] = []
+
+        def capture_sql(
+            _connection: Any,
+            _cursor: Any,
+            statement: str,
+            _parameters: Any,
+            _context: Any,
+            _executemany: bool,
+        ) -> None:
+            if statement.lstrip().upper().startswith("SELECT"):
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", capture_sql)
+        try:
+            with TestClient(app) as client:
+                cases = [
+                    (
+                        f"/api/v1/models/{model.id}/revisions",
+                        "MODEL_REVISIONS",
+                        revision_ids,
+                    ),
+                    (
+                        f"/api/v1/revisions/{revision_id}/artifacts",
+                        "MODEL_ARTIFACTS",
+                        artifact_ids,
+                    ),
+                    (
+                        f"/api/v1/revisions/{revision_id}/derived-artifacts",
+                        "DERIVED_ARTIFACTS",
+                        derived_ids,
+                    ),
+                ]
+                for path, table, expected_ids in cases:
+                    statements.clear()
+                    response = client.get(
+                        f"{path}?page=2&page_size=20",
+                        headers=_operator_headers(),
+                    )
+                    assert response.status_code == 200
+                    payload = response.json()
+                    assert payload["page"] == 2
+                    assert payload["page_size"] == 20
+                    assert payload["total"] == 101
+                    assert payload["pages"] == 6
+                    assert [item["id"] for item in payload["items"]] == expected_ids[20:40]
+
+                    table_selects = [
+                        statement
+                        for statement in statements
+                        if f"FROM {table}" in statement.upper()
+                        and (
+                            "COUNT(" in statement.upper()
+                            or ("LIMIT" in statement.upper() and "OFFSET" in statement.upper())
+                        )
+                    ]
+                    row_selects = [
+                        statement for statement in table_selects if "COUNT(" not in statement.upper()
+                    ]
+                    count_selects = [
+                        statement for statement in table_selects if "COUNT(" in statement.upper()
+                    ]
+                    assert len(row_selects) == 1
+                    assert "LIMIT" in row_selects[0].upper()
+                    assert "OFFSET" in row_selects[0].upper()
+                    assert len(count_selects) == 1
+
+                missing_model = client.get(
+                    f"/api/v1/models/{uuid.uuid4()}/revisions",
+                    headers=_operator_headers(),
+                )
+                missing_revision = uuid.uuid4()
+                missing_artifacts = client.get(
+                    f"/api/v1/revisions/{missing_revision}/artifacts",
+                    headers=_operator_headers(),
+                )
+                missing_derived = client.get(
+                    f"/api/v1/revisions/{missing_revision}/derived-artifacts",
+                    headers=_operator_headers(),
+                )
+                assert missing_model.status_code == 404
+                assert missing_artifacts.status_code == 404
+                assert missing_derived.status_code == 404
+        finally:
+            event.remove(engine, "before_cursor_execute", capture_sql)
+            app.dependency_overrides.clear()
+    engine.dispose()

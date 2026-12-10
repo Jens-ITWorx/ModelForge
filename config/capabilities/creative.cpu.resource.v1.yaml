@@ -1,0 +1,19 @@
+capability: creative.cpu.resource
+version: 1
+description: Bounded CPU and RAM coordination for approved external creative audio processes.
+input_schema: {type: object}
+output_schema: {type: object}
+modalities: {input: [audio], output: [json]}
+languages: [nl, en]
+streaming: false
+structured_output: true
+quality_metrics: [admission_correctness, allocation_reconciliation, completion_provenance]
+upgrade_class: behavioral
+fallback: {allowed: false, mode: hard_fail}
+privacy: {classification: confidential, allow_persistence: false, allow_logging_payloads: false, allow_network_egress: false}
+# CPU-only by construction: no accelerator, no VRAM and no GPU path to fall back from.
+# Grants reserve pool CPU millicores and RAM only; they never touch GPU scheduling.
+resources: {accelerator_required: false, minimum_vram_mb: 0, cpu_fallback_allowed: false}
+production_priority: interactive
+default_residency: load_on_demand
+estate: {category: AUDIO, purpose: External CPU audio enhancement coordination, stability: experimental, resource_class: LIGHT, evaluation_type: generation, consumers: [privatemuse], payload_limits: {max_bytes: 16384, max_batch_count: 1}}

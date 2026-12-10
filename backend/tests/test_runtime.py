@@ -45,7 +45,9 @@ def session() -> Session:
         yield value
 
 
-def setup_runtime(session: Session):
+def setup_runtime(
+    session: Session, *, weights_format: str = "safetensors", weight_size_bytes: int = 1000,
+):
     now = datetime.now(UTC)
     model = Model(
         key="qwen-runtime",
@@ -122,8 +124,10 @@ def setup_runtime(session: Session):
         ("tokenizer.json", "tokenizer", "json", "2" * 64, 100),
         ("modules.json", "configuration", "json", "3" * 64, 100),
         ("1_Pooling/config.json", "configuration", "json", "4" * 64, 100),
-        ("model.safetensors", "weights", "safetensors", "5" * 64, 1000),
+        ("model.gguf" if weights_format == "gguf" else "model.safetensors", "weights", weights_format, "5" * 64, weight_size_bytes),
     ]
+    if weights_format == "gguf":
+        names.append(("ollama-manifest.json", "configuration", "json", "6" * 64, 100))
     artifacts = []
     for name, role, file_format, digest, size in names:
         artifact = ModelArtifact(
@@ -151,8 +155,8 @@ def setup_runtime(session: Session):
         label="Safetensors",
         selection_reason="test",
         selected_paths=[name for name, *_ in names],
-        total_size_bytes=1400,
-        file_count=5,
+        total_size_bytes=sum(size for _, _, _, _, size in names),
+        file_count=len(names),
         availability="local",
         status="verified",
         completeness="complete",

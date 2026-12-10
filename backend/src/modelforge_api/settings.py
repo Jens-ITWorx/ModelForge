@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     scheduler_pressure_stable_seconds: int = Field(default=30, ge=1, le=600)
     scheduler_eviction_cooldown_seconds: int = Field(default=60, ge=1, le=3600)
     scheduler_placement_history_limit: int = Field(default=500, ge=10, le=10000)
+    # Providers whose runtime claims whatever VRAM is free (ComfyUI). Their measured peaks are
+    # telemetry only; the approved configured profile decides external creative admission.
+    external_creative_elastic_providers: str = "configured-comfyui"
     serving_reconciliation_enabled: bool = False
     serving_reconciliation_interval_seconds: int = Field(default=5, ge=1, le=300)
     lifecycle_reconciliation_enabled: bool = False
@@ -302,6 +305,14 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def external_creative_elastic_provider_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip()
+            for item in self.external_creative_elastic_providers.split(",")
+            if item.strip()
+        )
 
 
 @lru_cache

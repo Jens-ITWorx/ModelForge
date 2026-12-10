@@ -24,6 +24,8 @@ services:
       # audit trail; publishing it on every interface put all of that on the LAN behind a
       # development password. Override deliberately if a remote tool genuinely needs it.
       - "${MODELFORGE_POSTGRES_BIND:-127.0.0.1}:${MODELFORGE_POSTGRES_PORT:-5432}:5432"
+    mem_limit: 1536m
+    memswap_limit: 1536m
 
   redis:
     image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
@@ -122,6 +124,8 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+    mem_limit: 1536m
+    memswap_limit: 1536m
 
   migrate:
     build:
@@ -163,6 +167,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    mem_limit: 512m
+    memswap_limit: 512m
 
 volumes:
   postgres-data:

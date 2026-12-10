@@ -65,6 +65,7 @@ class AgentServingJobLease(WireModel):
     runtime_profile: dict[str, Any]
     runtime_environment: dict[str, Any]
     capability: Literal[
+        "assistant.ops",
         "rag.embedding",
         "rag.reranking",
         "document.ocr",

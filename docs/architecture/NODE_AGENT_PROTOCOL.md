@@ -27,6 +27,7 @@ different protocol version explicitly; capabilities are recorded for later addit
 | POST | `/api/v1/agent/runtime-probes/{id}/progress` | node bearer + lease | lifecycle progress/cancel handshake |
 | POST | `/api/v1/agent/runtime-probes/{id}/complete` | node bearer + lease | layered health, inference and measured evidence |
 | POST | `/api/v1/agent/runtime-probes/{id}/fail` | node bearer + lease | normalized typed runtime failure |
+| GET | `/api/v1/agent/external-creative/demand` | node bearer credential | counts of waiting and running external creative allocations for the default-model keeper |
 
 Artifact leases contain only repository, exact commit, selected files, expected sizes/checksums,
 approved target root and reserve policy. Credentials from one node cannot claim or update another

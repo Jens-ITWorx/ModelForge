@@ -49,6 +49,7 @@ _NODE_REQUESTS = {
     ("POST", "/api/v1/agent/heartbeat"),
     ("PUT", "/api/v1/agent/inventory"),
     ("PUT", "/api/v1/agent/telemetry"),
+    ("PUT", "/api/v1/agent/ollama-inventory"),
     ("GET", "/api/v1/agent/artifact-jobs/next"),
     ("POST", "/api/v1/agent/artifact-jobs/{job_id}/progress"),
     ("POST", "/api/v1/agent/artifact-jobs/{job_id}/complete"),
@@ -63,6 +64,7 @@ _NODE_REQUESTS = {
     ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancellation"),
     ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancelled"),
     ("POST", "/api/v1/agent/serving-state"),
+    ("GET", "/api/v1/agent/external-creative/demand"),
 }
 _NODE_PARAMETERIZED_REQUESTS = (
     ("POST", re.compile(r"^/api/v1/agent/artifact-jobs/[^/]+/(?:progress|complete|fail)$")),
@@ -70,8 +72,11 @@ _NODE_PARAMETERIZED_REQUESTS = (
     ("POST", re.compile(r"^/api/v1/agent/serving-jobs/[^/]+/(?:complete|fail|cancellation|cancelled)$")),
 )
 _CAPABILITY_REQUIREMENTS = {
+    ("POST", "/api/v1/capabilities/assistant.ops@1/invoke"): "assistant.ops@1",
     ("POST", "/api/v1/capabilities/creative.resource@1/allocations"): "creative.resource@1",
     ("POST", "/api/v1/capabilities/creative.resource@1/profiles/observations"): "creative.resource@1",
+    ("POST", "/api/v1/capabilities/creative.cpu.resource@1/allocations"): "creative.cpu.resource@1",
+    ("GET", "/api/v1/capabilities/creative.cpu.resource@1/allocations/lookup"): "creative.cpu.resource@1",
     ("POST", "/api/v1/capabilities/rag.embedding@1/invoke"): "rag.embedding@1",
     ("POST", "/api/v1/capabilities/rag.reranking@1/invoke"): "rag.reranking@1",
     ("POST", "/api/v1/capabilities/document.ocr@1/invoke"): "document.ocr@1",
@@ -81,6 +86,7 @@ _CAPABILITY_REQUIREMENTS = {
     ("POST", "/v1/embeddings"): "rag.embedding@1",
 }
 for _capability in (
+    "assistant.ops@1",
     "rag.embedding@1", "rag.reranking@1", "document.ocr@1",
     "vision.embedding@1", "speech.transcription@1",
 ):
@@ -90,6 +96,10 @@ _CAPABILITY_REQUIREMENTS[("GET", "/api/v1/selected-model-comparisons/assigned")]
 _CAPABILITY_CLIENT_REQUESTS.add(("GET", "/api/v1/selected-model-comparisons/assigned"))
 _CAPABILITY_EXPERIMENT_REQUEST = re.compile(r"^/api/v1/capability-experiments/[^/]+/invoke$")
 _CREATIVE_ALLOCATION_REQUEST = re.compile(r"^/api/v1/capabilities/creative\.resource@1/allocations/[^/]+(?:/(?:attest|heartbeat|release|uncertain))?$")
+_CREATIVE_CPU_ALLOCATION_REQUEST = re.compile(
+    r"^/api/v1/capabilities/creative\.cpu\.resource@1/allocations/[^/]+"
+    r"(?:/(?:completion|heartbeat|release|uncertain))?$"
+)
 _COMPARISON_CONSUMER_REQUEST = re.compile(
     r"^/api/v1/selected-model-comparisons/[^/]+/(claim|progress|result|finish)$"
 )
@@ -119,6 +129,9 @@ def access_boundary_for_request(
     if (normalized_method, path) in _CAPABILITY_CLIENT_REQUESTS or (
         normalized_method in {"GET", "POST"} and _CREATIVE_ALLOCATION_REQUEST.fullmatch(path)
     ) or (
+        normalized_method in {"GET", "POST"}
+        and _CREATIVE_CPU_ALLOCATION_REQUEST.fullmatch(path)
+    ) or (
         normalized_method == "POST" and (
             _CAPABILITY_EXPERIMENT_REQUEST.fullmatch(path)
             or _COMPARISON_CONSUMER_REQUEST.fullmatch(path)
@@ -137,6 +150,11 @@ def required_capability_for_request(method: str, path: str) -> str | None:
         return requirement
     if normalized_method in {"GET", "POST"} and _CREATIVE_ALLOCATION_REQUEST.fullmatch(path):
         return "creative.resource@1"
+    if (
+        normalized_method in {"GET", "POST"}
+        and _CREATIVE_CPU_ALLOCATION_REQUEST.fullmatch(path)
+    ):
+        return "creative.cpu.resource@1"
     if normalized_method == "POST" and (
         _CAPABILITY_EXPERIMENT_REQUEST.fullmatch(path)
         or _COMPARISON_CONSUMER_REQUEST.fullmatch(path)

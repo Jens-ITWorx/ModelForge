@@ -19,6 +19,7 @@ from modelforge_api.domain.external_creative import (
     ExternalAllocationCreate,
     ExternalAllocationList,
     ExternalAllocationResponse,
+    ExternalCreativeDemand,
     ExternalProfileObservation,
     ExternalResourceApproval,
     ExternalResourceList,
@@ -42,6 +43,9 @@ PRIORITY = {"production": 0, "interactive": 1, "background": 2, "benchmark": 3}
 resources = cast(sa.Table, ExternalCreativeResource.__table__)
 attestations = cast(sa.Table, ExternalCreativeActionAttestation.__table__)
 observations = cast(sa.Table, ExternalCreativeProfileObservation.__table__)
+# A queued allocation has no TTL. It only counts as demand on the default Ollama model while its
+# client still polls for the grant, so an abandoned row cannot keep that model out (ADR 0062).
+QUEUED_DEMAND_WINDOW_SECONDS = 300
 
 
 def _now() -> datetime:
@@ -52,6 +56,21 @@ def _digest(value: ExternalAllocationCreate) -> str:
     return hashlib.sha256(
         json.dumps(value.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def required_vram_bytes(
+    requested: int, configured: int, measured_peak: int | None, *, elastic: bool
+) -> tuple[int, str]:
+    """Return the bytes to reserve for an external creative allocation and their source.
+
+    An elastic runtime such as ComfyUI claims whatever VRAM is free, so its measured peak tracks
+    the headroom it was given rather than what the job needs. For those providers the peak stays
+    telemetry and the approved configured profile decides; otherwise the measured peak can only
+    raise the reservation.
+    """
+    if elastic or not measured_peak:
+        return max(requested, configured), "configured_elastic" if elastic else "configured"
+    return max(requested, configured, measured_peak), "measured"
 
 
 class ExternalCreativeService:
@@ -337,9 +356,15 @@ class ExternalCreativeService:
                 "RESOURCE_NOT_APPROVED",
                 "resource and provider binding is not approved for this project",
             )
-        profiled = binding["measured_peak_vram_bytes"] if request.use_measured_profile else None
-        required_vram = max(
-            request.required_vram_bytes, profiled or 0, binding["configured_vram_bytes"]
+        elastic = (
+            request.provider_resource_id
+            in self.serving.settings.external_creative_elastic_provider_set
+        )
+        required_vram, profile_source = required_vram_bytes(
+            request.required_vram_bytes,
+            binding["configured_vram_bytes"],
+            binding["measured_peak_vram_bytes"] if request.use_measured_profile else None,
+            elastic=elastic,
         )
 
         # Give already-queued work first access to newly available capacity, while
@@ -382,7 +407,9 @@ class ExternalCreativeService:
             "headroom_before_bytes": (
                 observed_budget.schedulable_free_vram_bytes if observed_budget else 0
             ),
-            "profile_source": "measured" if profiled else "configured",
+            "profile_source": profile_source,
+            "elastic_provider": elastic,
+            "measured_peak_vram_bytes": binding["measured_peak_vram_bytes"],
             "requested_vram_bytes": request.required_vram_bytes,
             "queue_position": None if chosen else queue_position,
         }
@@ -442,8 +469,35 @@ class ExternalCreativeService:
         row = self.session.get(ExternalCreativeAllocation, allocation_id)
         if row is None or row.service_client_id != client.id:
             raise ServingError(404, "ALLOCATION_NOT_FOUND", "allocation was not found")
+        if row.state == "queued":
+            row.updated_at = _now()
         self.session.commit()
         return self._response(row)
+
+    def demand(self, node_id: uuid.UUID) -> ExternalCreativeDemand:
+        """What the default-model keeper on this node gives way to. A queued allocation has no
+        accelerator yet, so it counts on every node."""
+        now = _now()
+        queued = self.session.scalar(
+            select(func.count())
+            .select_from(ExternalCreativeAllocation)
+            .where(
+                ExternalCreativeAllocation.state == "queued",
+                ExternalCreativeAllocation.updated_at
+                >= now - timedelta(seconds=QUEUED_DEMAND_WINDOW_SECONDS),
+            )
+        )
+        granted = self.session.scalar(
+            select(func.count())
+            .select_from(ExternalCreativeAllocation)
+            .join(Accelerator, ExternalCreativeAllocation.accelerator_id == Accelerator.id)
+            .where(
+                ExternalCreativeAllocation.state == "granted",
+                ExternalCreativeAllocation.expires_at > now,
+                Accelerator.compute_node_id == node_id,
+            )
+        )
+        return ExternalCreativeDemand(queued=queued or 0, granted=granted or 0)
 
     def action(
         self,

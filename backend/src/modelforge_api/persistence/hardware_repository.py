@@ -39,10 +39,12 @@ class HardwareRepository:
         return self.session.get(ComputeNode, node_id)
 
     def node_for_update(self, node_id: uuid.UUID) -> ComputeNode | None:
+        # Node writers still exclude one another. A serving transaction can
+        # verify a foreign key to the unchanged node ID while holding residency.
         return self.session.scalar(
             select(ComputeNode)
             .where(ComputeNode.id == node_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
 

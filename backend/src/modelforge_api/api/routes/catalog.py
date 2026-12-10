@@ -6,8 +6,10 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from modelforge_api.api.authorization import require_viewer
+from modelforge_api.api.routes.agent import get_ollama_estate_service
 from modelforge_api.db import get_session
 from modelforge_api.domain.contracts import ProjectBindingManifest
+from modelforge_api.domain.ollama_estate import SharedOllamaEstateResponse
 from modelforge_api.domain.schemas import (
     CapabilityContractResponse,
     CapabilityEstateResponse,
@@ -33,6 +35,7 @@ from modelforge_api.persistence.models import (
     ServiceClient,
 )
 from modelforge_api.services.manifest_registry import ManifestRegistry, get_manifest_registry
+from modelforge_api.services.ollama_estate import OllamaEstateService
 
 router = APIRouter(
     prefix="/api/v1", tags=["registry"], dependencies=[Depends(require_viewer)]
@@ -237,6 +240,14 @@ def capability_estate(
             )
         )
     return responses
+
+
+@router.get("/models/shared-ollama", response_model=SharedOllamaEstateResponse)
+def shared_ollama_estate(
+    estate: OllamaEstateService = Depends(get_ollama_estate_service),
+) -> SharedOllamaEstateResponse:
+    """Models applications call on the shared Ollama directly, outside the capability gateway."""
+    return estate.estate()
 
 
 @router.get(

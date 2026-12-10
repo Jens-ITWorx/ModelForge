@@ -72,7 +72,11 @@ ARTIFACT_PATHS = (
     "docker-compose.rc-ingress.yml",
     "docker-compose.validation-tls.yml",
     "docker-compose.node-agent.yml",
+    "docker-compose.node-agent.private-ca.yml",
+    "docker-compose.node-recovery.yml",
     "docker-compose.runtime-worker.yml",
+    "docker-compose.runtime-worker.private-ca.yml",
+    "docker-compose.shared-ollama.yml",
     "docker-compose.gpu.yml",
     "docker-compose.backup.yml",
     "docker-compose.dr.yml",
@@ -88,6 +92,7 @@ ARTIFACT_PATHS = (
     "backend/alembic.ini",
     "backend/pyproject.toml",
     "backend/src",
+    "scripts/assistant_qualification_eval.py",
     "scripts/bootstrap.py",
     "scripts/m16_chaos.py",
     "scripts/m16_invariants.py",
@@ -98,6 +103,7 @@ ARTIFACT_PATHS = (
     "scripts/preflight.py",
     "scripts/rc_isolation_preflight.py",
     "scripts/rc_stack_retention.py",
+    "scripts/stage_ollama_assistant_artifacts.py",
     "scripts/upgrade.py",
 )
 
@@ -556,23 +562,22 @@ def package(output: Path, version: str, sbom_source: Path | None = None) -> Path
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    for relative in ARTIFACT_PATHS:
+    tracked = run("git", "ls-files", "--error-unmatch", "-z", "--", *ARTIFACT_PATHS)
+    for relative in tracked.removesuffix("\0").split("\0"):
         source = ROOT / relative
-        if not source.exists():
-            print(f"  note: {relative} is absent and was not packaged", flush=True)
-            continue
+        if not source.is_file() or source.resolve() != source:
+            raise ValueError(f"release input must be a regular tracked file: {relative}")
         target = staging / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        else:
-            shutil.copy2(source, target)
+        shutil.copy2(source, target)
 
     if sbom_source is not None:
         sbom_target = staging / "docs" / "security" / "sbom"
         if sbom_target.exists():
             shutil.rmtree(sbom_target)
-        shutil.copytree(sbom_source, sbom_target)
+        sbom_target.mkdir(parents=True)
+        for name in ("modelforge-cyclonedx.json", "image-provenance.json"):
+            shutil.copy2(sbom_source / name, sbom_target / name)
 
     archive = output / f"modelforge-{version}.tar.gz"
     if archive.exists():

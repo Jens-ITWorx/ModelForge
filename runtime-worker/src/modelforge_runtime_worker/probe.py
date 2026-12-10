@@ -127,23 +127,27 @@ def run_sentence_transformers_probe(model_path: Path, lease: dict[str, Any]) -> 
     adapter = adapter_for(str(profile["adapter"]))
     adapter.inspect_support(lease)
     adapter.prepare()
-    adapter.start(model_path, profile)
-    inference = adapter.probe(str(lease["probe_input"]))
-    health = adapter.health()
-    facts = adapter.collect_runtime_facts(lease)
-    result = {
-        "load_result": {
-            "status": "passed",
-            "load_time_ms": float(getattr(adapter, "load_time_ms", 0.0)),
-        },
-        "health_result": health,
-        "inference_result": inference,
-        "measured_resources": adapter.measured_resources(profile),
-        "runtime_facts": facts,
-        "environment_fingerprint": canonical_hash(facts),
-    }
-    adapter.stop()
-    adapter.unload()
+    try:
+        adapter.start(model_path, profile)
+        inference = adapter.probe(str(lease["probe_input"]))
+        health = adapter.health()
+        facts = adapter.collect_runtime_facts(lease)
+        result = {
+            "load_result": {
+                "status": "passed",
+                "load_time_ms": float(getattr(adapter, "load_time_ms", 0.0)),
+            },
+            "health_result": health,
+            "inference_result": inference,
+            "measured_resources": adapter.measured_resources(profile),
+            "runtime_facts": facts,
+            "environment_fingerprint": canonical_hash(facts),
+        }
+    finally:
+        try:
+            adapter.stop()
+        finally:
+            adapter.unload()
     return result
 
 

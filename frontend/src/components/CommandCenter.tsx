@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle, ArrowRight, CheckCircle2, Clock3, FolderKanban, Plus, Search,
+  AlertTriangle, ArrowRight, Boxes, CheckCircle2, Clock3, FolderKanban, GitPullRequest, Plus, RefreshCw, Search,
   Sparkles, Wrench,
 } from "lucide-react";
 
+import { useVisiblePolling } from "../lib/useVisiblePolling";
 import { api } from "../lib/api";
 import { projectHealth } from "../lib/model-management";
 import { blockerLabel, capabilityLabel, environmentLabel, modelChangeStatusLabel, projectHealthLabel } from "../lib/user-language";
@@ -17,7 +18,8 @@ import { ProjectOnboardingWizard } from "./ProjectOnboardingWizard";
 import { GpuResidencyCard } from "./GpuResidencyDrawer";
 
 type Props = {
-  canInspectAssurance?: boolean;
+  canCreateProject: boolean;
+  modelTotal: number | null;
   system: SystemMetadata | null;
   models: ModelSummary[];
   projects: ProjectSummary[];
@@ -43,20 +45,43 @@ export function CommandCenter(props: Props) {
   const [query, setQuery] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshIndex, setRefreshIndex] = useState(0);
+  const reloadSummary = useRef<() => void>(() => {});
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    void Promise.all([api.projectWorkspace(), api.modelUpdateNotices(), api.modelChanges()])
-      .then(([projectData, updateData, changeData]) => {
+    let pending = false;
+    async function loadSummary() {
+      if (pending) return;
+      pending = true;
+      try {
+        const [projects, updates, changes] = await Promise.all([api.projectWorkspace(), api.modelUpdateNotices(), api.modelChanges()]);
         if (!alive) return;
-        setWorkspaceProjects(projectData); setNotices(updateData); setChanges(changeData.items); setError(null);
-      })
-      .catch((cause) => { if (alive) setError(cause instanceof Error ? cause.message : "Het overzicht kon niet volledig worden geladen."); })
-      .finally(() => { if (alive) setLoading(false); });
+        setWorkspaceProjects(projects);
+        setNotices(updates);
+        setChanges(changes.items);
+        setError(null);
+      } catch (cause) {
+        if (alive) setError(cause instanceof Error ? cause.message : "Het overzicht kon niet volledig worden geladen.");
+      } finally {
+        pending = false;
+        if (alive) setLoading(false);
+      }
+    }
+    reloadSummary.current = loadSummary;
+    setLoading(true);
+    void loadSummary();
     return () => { alive = false; };
-  }, [props.lastUpdated]);
+  }, [refreshIndex]);
+  useVisiblePolling(() => reloadSummary.current(), 60_000);
+
+  function refresh() {
+    setRefreshIndex((index) => index + 1);
+    void props.onRefresh();
+  }
+
+  const summaryReady = !loading && !error;
 
   const newUpdates = notices.filter((notice) => notice.status === "new");
   const openChanges = changes.filter((change) => !change.closed_at && !["checked", "rolled_back", "rejected"].includes(change.status));
@@ -90,50 +115,63 @@ export function CommandCenter(props: Props) {
   return <>
     <div className="user-dashboard">
       <section className="dashboard-search-section" aria-label="Alles zoeken">
-        <div className="dashboard-top-actions"><div className="global-search-box"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Zoek project, model, wijziging of functie…" aria-label="ModelForge doorzoeken" />{query ? <button className="quiet-action" onClick={() => setQuery("")}>Wissen</button> : null}</div><button className="primary-action" onClick={() => setWizardOpen(true)}><Plus size={15} />Nieuw project</button></div>
+        <div className="dashboard-top-actions"><div className="global-search-box"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Zoek project, model, wijziging of functie…" aria-label="ModelForge doorzoeken" />{query ? <button className="quiet-action" onClick={() => setQuery("")}>Wissen</button> : null}</div>{props.canCreateProject ? <button className="primary-action" onClick={() => setWizardOpen(true)}><Plus size={15} />Nieuw project</button> : null}</div>
         {search ? <div className="global-search-results" role="region" aria-label="Zoekresultaten">
           {!hasSearchResults ? <div className="simple-empty"><Search size={18} /><div><strong>Geen resultaten</strong><p>Probeer een projectnaam, model, AI-taak of functie.</p></div></div> : null}
-          {projectResults.length ? <SearchGroup title="Projecten">{projectResults.map((project) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><FolderKanban size={15} /><span><strong>{project.name}</strong><small>{environmentLabel(project.environment)} · {project.requirements.length} AI-taak{project.requirements.length === 1 ? "" : "en"}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
+          {projectResults.length ? <SearchGroup title="Projecten">{projectResults.map((project) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><FolderKanban size={15} /><span><strong>{project.name}</strong><small>{environmentLabel(project.environment)} · {project.requirements.length} {project.requirements.length === 1 ? "AI-taak" : "AI-taken"}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
           {modelResults.length ? <SearchGroup title="Modellen">{modelResults.map((model) => <button key={model.id} onClick={() => openHash(`#/models/${model.id}`)}><Sparkles size={15} /><span><strong>{model.display_name}</strong><small>{model.upstream_source}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
           {changeResults.length ? <SearchGroup title="Openstaande wijzigingen">{changeResults.map((change) => <button key={change.id} onClick={() => openHash(`#/changes/${change.id}`)}><Wrench size={15} /><span><strong>{change.project_name} · {capabilityLabel(change.capability)}</strong><small>{modelChangeStatusLabel(change.status)}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
           {screenResults.length ? <SearchGroup title="Functies">{screenResults.map((item) => <button key={item.key} onClick={() => { props.onNavigate(item.key); setQuery(""); }}><item.icon size={15} /><span><strong>{item.label}</strong><small>{item.shortDescription}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
         </div> : null}
       </section>
 
-      {!loading && !workspaceProjects.length ? <section className="first-project-callout"><Sparkles size={22} /><div><span className="eyebrow">EERSTE KEER</span><h2>Maak je eerste project</h2><p>ModelForge begeleidt je van AI-taak en actief model tot applicatietoegang en verbindingstest.</p></div><button className="primary-action" onClick={() => setWizardOpen(true)}>Eerste project instellen <ArrowRight size={15} /></button></section> : null}
+      {summaryReady && props.canCreateProject && !workspaceProjects.length ? <section className="first-project-callout"><Sparkles size={22} /><div><h2>Maak je eerste project</h2><p>ModelForge begeleidt je van AI-taak en actief model tot applicatietoegang en verbindingstest.</p></div><button className="primary-action" onClick={() => setWizardOpen(true)}>Eerste project instellen <ArrowRight size={15} /></button></section> : null}
 
       <section className="dashboard-kpis" aria-label="Samenvatting">
-        <button onClick={() => props.onNavigate("projects")}><span>Projecten</span><strong>{workspaceProjects.length}</strong><small>{healthyProjects} zonder actie</small></button>
-        <button onClick={() => props.onNavigate("models")}><span>Modellen</span><strong>{props.models.length}</strong><small>geregistreerd in ModelForge</small></button>
-        <button onClick={() => props.onNavigate("discover")}><span>Updates</span><strong>{newUpdates.length}</strong><small>{newUpdates.length ? "nieuw om te bekijken" : "geen nieuwe updates"}</small></button>
-        <button onClick={() => { if (openChanges[0]) openHash(`#/changes/${openChanges[0].id}`); else props.onNavigate("projects"); }}><span>Openstaande wijzigingen</span><strong>{openChanges.length}</strong><small>{openChanges.length ? "nog niet afgerond" : "geen pending changes"}</small></button>
+        <Metric label="Projecten" icon={FolderKanban} value={summaryReady ? workspaceProjects.length : null} detail={`${healthyProjects} zonder actie`} onClick={() => props.onNavigate("projects")} />
+        <Metric label="Modellen" icon={Boxes} value={props.modelTotal} detail="in het register" onClick={() => props.onNavigate("models")} />
+        <Metric label="Updates" icon={RefreshCw} value={summaryReady ? newUpdates.length : null} detail={notices.length === 100 ? "in de laatste 100 meldingen" : "nieuw te bekijken"} onClick={() => props.onNavigate("discover")} />
+        <Metric label="Openstaande wijzigingen" icon={GitPullRequest} value={summaryReady ? openChanges.length : null} detail="in behandeling" onClick={() => { if (openChanges[0]) openHash(`#/changes/${openChanges[0].id}`); else props.onNavigate("projects"); }} />
       </section>
 
-      <GpuResidencyCard hardware={props.hardware} deployments={props.deployments} budgets={props.budgets} budgetsLoaded={props.budgetsLoaded} projects={workspaceProjects} onNavigate={props.onNavigate} />
+      <GpuResidencyCard hardware={props.hardware} deployments={props.deployments} deploymentsLoaded={props.deploymentsLoaded} budgets={props.budgets} budgetsLoaded={props.budgetsLoaded} projects={workspaceProjects} onNavigate={props.onNavigate} />
 
-      {error ? <div className="error-banner" role="alert"><strong>Een deel van het overzicht is niet actueel</strong><span>{error}</span></div> : null}
+      {error ? <div className="error-banner" role="alert"><strong>Projectstatus niet beschikbaar</strong><span>{error}</span><button onClick={refresh}>Opnieuw proberen</button></div> : null}
       {loading ? <p role="status">Projectstatus laden…</p> : null}
 
+      {summaryReady ? <div className="dashboard-worklist">
       <section className="dashboard-attention">
-        <div className="simple-section-heading"><div><span className="eyebrow">JOUW AANDACHT</span><h2>{issues.length || attentionProjects.length || newUpdates.length || openChanges.length ? "Wat vraagt een beslissing?" : "Geen actie nodig"}</h2><p>Alleen zaken waarvoor jij daadwerkelijk iets kunt doen.</p></div></div>
-        {!issues.length && !attentionProjects.length && !newUpdates.length && !openChanges.length ? <div className="no-action-needed"><CheckCircle2 size={20} /><div><strong>Alles werkt</strong><p>Er zijn geen projectproblemen, nieuwe updates of onafgewerkte modelwijzigingen.</p></div></div> : <div className="dashboard-action-list">
+        <div className="simple-section-heading"><div><h2>Aandachtspunten</h2></div></div>
+        {!issues.length && !attentionProjects.length && !newUpdates.length && !openChanges.length ? <div className="no-action-needed"><CheckCircle2 size={20} /><div><strong>Geen openstaande acties</strong><p>Er zijn geen acties in het geladen overzicht.</p></div></div> : <div className="dashboard-action-list">
           {issues.map(({ project, requirement, message }) => <button key={`${project.id}:${requirement.id}:${message}`} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><AlertTriangle size={17} /><span><strong>{project.name} · {capabilityLabel(requirement.capability)}</strong><small>{blockerLabel(message)}</small></span><ArrowRight size={15} /></button>)}
+          {attentionProjects.filter(({ project }) => !issues.some((issue) => issue.project.id === project.id)).slice(0, 4).map(({ project, health }) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><AlertTriangle size={17} /><span><strong>{project.name}</strong><small>{projectHealthLabel(health)}</small></span><ArrowRight size={15} /></button>)}
           {newUpdates.slice(0, 4).map((notice) => <button key={notice.id} onClick={() => props.onNavigate("discover")}><Sparkles size={17} /><span><strong>Nieuwe modelupdate beschikbaar</strong><small>{props.models.find((model) => model.id === notice.model_id)?.display_name ?? "Model"} · nog niet getest of actief</small></span><ArrowRight size={15} /></button>)}
           {openChanges.slice(0, 4).map((change) => <button key={change.id} onClick={() => openHash(`#/changes/${change.id}`)}><Clock3 size={17} /><span><strong>{change.project_name} · {capabilityLabel(change.capability)}</strong><small>{change.next_action}</small></span><ArrowRight size={15} /></button>)}
         </div>}
       </section>
 
       <section className="dashboard-projects">
-        <div className="simple-section-heading"><div><span className="eyebrow">PROJECTEN</span><h2>Projectstatus</h2></div><button className="quiet-action" onClick={() => props.onNavigate("projects")}>Alle projecten <ArrowRight size={14} /></button></div>
-        <div className="dashboard-project-grid">{projectStates.slice(0, 8).map(({ project, health }) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><div><strong>{project.name}</strong><small>{environmentLabel(project.environment)} · {project.requirements.length} AI-taak{project.requirements.length === 1 ? "" : "en"}</small></div><span className={`status-pill health-${health}`}>{health === "healthy" ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}{projectHealthLabel(health)}</span><p>{project.requirements.map((requirement) => requirement.serving_model?.display_name ?? capabilityLabel(requirement.capability)).slice(0, 3).join(" · ")}</p></button>)}</div>
+        <div className="simple-section-heading"><div><h2>Projectstatus</h2></div><button className="quiet-action" onClick={() => props.onNavigate("projects")}>Alle projecten <ArrowRight size={14} /></button></div>
+        {workspaceProjects.length === 0 ? <p>Er zijn nog geen projecten geregistreerd.</p> : null}
+        <div className="dashboard-project-grid">{projectStates.slice(0, 8).map(({ project, health }) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><div><strong>{project.name}</strong><small>{environmentLabel(project.environment)} · {project.requirements.length} {project.requirements.length === 1 ? "AI-taak" : "AI-taken"}</small></div><span className={`status-pill health-${health}`}>{health === "healthy" ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}{projectHealthLabel(health)}</span><p>{project.requirements.map((requirement) => requirement.serving_model?.display_name ?? capabilityLabel(requirement.capability)).slice(0, 3).join(" · ")}</p></button>)}</div>
       </section>
 
-      <section className="dashboard-activity"><div className="simple-section-heading"><div><span className="eyebrow">RECENTE ACTIVITEIT</span><h2>Wat veranderde of werd gebruikt?</h2></div><button className="secondary-action" disabled={props.refreshing} onClick={() => void props.onRefresh()}>{props.refreshing ? "Vernieuwen…" : "Vernieuwen"}</button></div>{activity.length ? <ol>{activity.map((item) => <li key={item.id}><button onClick={() => openHash(`#/projects/${encodeURIComponent(item.projectKey)}`)}><Clock3 size={14} /><span><strong>{item.text}</strong><time>{new Date(item.at).toLocaleString()}</time></span></button></li>)}</ol> : <p>Nog geen recente projectactiviteit.</p>}</section>
+      </div> : null}
+      {summaryReady ? <section className="dashboard-activity"><div className="simple-section-heading"><div><h2>Recente activiteit</h2></div><button className="secondary-action" disabled={props.refreshing} onClick={refresh}>{props.refreshing ? "Vernieuwen…" : "Vernieuwen"}</button></div>{activity.length ? <ol>{activity.map((item) => <li key={item.id}><button onClick={() => openHash(`#/projects/${encodeURIComponent(item.projectKey)}`)}><Clock3 size={14} /><span><strong>{item.text}</strong><time>{new Date(item.at).toLocaleString()}</time></span></button></li>)}</ol> : <p>Nog geen recente projectactiviteit.</p>}</section> : null}
 
-      <details className="technical-details dashboard-platform-details"><summary>Platformstatus</summary><div className="simple-tech-grid"><div><dt>ModelForge</dt><dd>{props.system?.version ?? "onbekend"}</dd></div><div><dt>Compute-nodes</dt><dd>{props.hardware?.overview.node_count ?? 0}</dd></div><div><dt>Deployments</dt><dd>{props.deploymentsLoaded ? props.deployments.length : "niet geladen"}</dd></div><div><dt>Schedulerbudgets</dt><dd>{props.budgetsLoaded ? props.budgets.length : "niet geladen"}</dd></div><div><dt>Integraties</dt><dd>{props.integrations.length}</dd></div><div><dt>Laatste refresh</dt><dd>{props.lastUpdated?.toLocaleString() ?? "nog niet"}</dd></div></div>{props.pollError ? <p>{props.pollError}</p> : null}</details>
+      <details className="technical-details dashboard-platform-details"><summary>Platformstatus</summary><div className="simple-tech-grid"><div><dt>ModelForge</dt><dd>{props.system?.version ?? "onbekend"}</dd></div><div><dt>Compute-nodes</dt><dd>{props.hardware?.overview.node_count ?? "niet geladen"}</dd></div><div><dt>Deployments</dt><dd>{props.deploymentsLoaded ? props.deployments.length : "niet geladen"}</dd></div><div><dt>Schedulerbudgets</dt><dd>{props.budgetsLoaded ? props.budgets.length : "niet geladen"}</dd></div><div><dt>Integraties</dt><dd>{props.integrations.length}</dd></div><div><dt>Hardware bijgewerkt</dt><dd>{props.lastUpdated?.toLocaleString() ?? "nog niet"}</dd></div></div>{props.pollError ? <p>{props.pollError}</p> : null}</details>
     </div>
     {wizardOpen ? <ProjectOnboardingWizard onClose={() => setWizardOpen(false)} onCompleted={(project) => { setWizardOpen(false); window.location.hash = `#/projects/${encodeURIComponent(project.key)}`; }} /> : null}
   </>;
+}
+
+function Metric({ label, value, detail, icon: Icon, onClick }: {
+  label: string; value: number | null; detail: string; icon: typeof Boxes; onClick: () => void;
+}) {
+  return <button onClick={onClick}>
+    <span className="metric-label"><Icon size={16} aria-hidden="true" />{label}</span>
+    <strong>{value ?? "—"}</strong><small>{value === null ? "Nog niet bevestigd" : detail}</small>
+  </button>;
 }
 
 function SearchGroup({ title, children }: { title: string; children: ReactNode }) {

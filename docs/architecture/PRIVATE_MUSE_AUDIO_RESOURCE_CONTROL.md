@@ -43,6 +43,9 @@ Audio allocations use the same durable behavior as image and video work:
 - a heartbeat extends only a granted lease;
 - drain blocks new work while admitted work finishes or reconciles;
 - measured peak VRAM is attached to the exact approved route;
+- for an elastic provider (`MODELFORGE_EXTERNAL_CREATIVE_ELASTIC_PROVIDERS`, default
+  `configured-comfyui`) the measured peak is telemetry only and the configured profile decides
+  admission (ADR 0063);
 - releasing one route may promote the next queued job without interrupting ComfyUI or Ollama.
 
 An allocation granted from already observed schedulable free VRAM carries no

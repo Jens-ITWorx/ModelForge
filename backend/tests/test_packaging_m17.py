@@ -262,7 +262,8 @@ def test_the_release_package_carries_no_model_weights() -> None:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     for path in module.ARTIFACT_PATHS:
-        assert "artifact" not in path.lower()
+        assert not {"artifacts", "model-artifacts"} & set(PurePosixPath(path.lower()).parts)
+        assert PurePosixPath(path).suffix.lower() not in {".gguf", ".safetensors", ".pt", ".bin"}
         assert "model-registry" not in path.lower()
 
 
@@ -282,12 +283,18 @@ def test_the_release_package_includes_what_an_operator_needs_to_install() -> Non
         "docker-compose.production.yml",
         "docker-compose.rc-ingress.yml",
         "docker-compose.validation-tls.yml",
+        "docker-compose.node-agent.private-ca.yml",
+        "docker-compose.node-recovery.yml",
+        "docker-compose.runtime-worker.private-ca.yml",
+        "docker-compose.shared-ollama.yml",
         ".env.example",
         "VERSION",
         "docs",
         "config",
         "deploy/validation",
         "scripts/bootstrap.py",
+        "scripts/stage_ollama_assistant_artifacts.py",
+        "scripts/assistant_qualification_eval.py",
         "scripts/preflight.py",
         "scripts/operator_identity.py",
         "scripts/rc_isolation_preflight.py",

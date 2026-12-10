@@ -11,9 +11,28 @@ import csv
 import io
 import re
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+from sqlalchemy import URL, Connection, create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from modelforge_api.services.startup_validation import (
+    RESTORED_RUNTIME_BOUNDARY_SQL,
+    audit_runtime_boundary_violations,
+)
+
+RESTORE_PRIVILEGE_REVISIONS = frozenset({"20260909_0032a", "20261118_0040"})
+
+_CATALOG_READABLE_SQL = """
+select pg_catalog.has_table_privilege('modelforge_runtime', 'public.alembic_version', 'SELECT')
+   and pg_catalog.has_table_privilege('modelforge_runtime', 'public.models', 'SELECT')
+   and pg_catalog.has_table_privilege('modelforge_runtime', 'public.projects', 'SELECT')
+   and pg_catalog.has_table_privilege('modelforge_runtime', 'public.capability_deployments', 'SELECT')
+"""
 
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,62}$")
 
@@ -23,6 +42,15 @@ class PostgresToolError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _require_restored_runtime_access(connection: Connection) -> None:
+    facts = connection.execute(text(RESTORED_RUNTIME_BOUNDARY_SQL)).mappings().one()
+    violations = audit_runtime_boundary_violations(dict(facts))
+    if connection.scalar(text(_CATALOG_READABLE_SQL)) is not True:
+        violations.append("runtime role cannot read the restored schema and operator catalog")
+    if violations:
+        raise PostgresToolError("BACKUP_TOOL_FAILED", "; ".join(violations))
 
 
 @dataclass(frozen=True)
@@ -55,6 +83,23 @@ class PostgresTarget:
             "--dbname",
             database or self.database,
         ]
+
+
+@contextmanager
+def _restore_transaction(target: PostgresTarget) -> Iterator[Connection]:
+    engine = create_engine(URL.create(
+        "postgresql+psycopg", username=target.user, password=target.password,
+        host=target.host, port=target.port, database=target.database,
+    ))
+    try:
+        with engine.begin() as connection:
+            yield connection
+    except SQLAlchemyError as error:
+        raise PostgresToolError(
+            "BACKUP_TOOL_FAILED", "could not verify or apply the isolated restore's role contract"
+        ) from error
+    finally:
+        engine.dispose()
 
 
 def parse_target(database_url: str) -> PostgresTarget:
@@ -306,6 +351,28 @@ class PostgresEngine:
                 "BACKUP_TOOL_FAILED", f"pg_restore failed: {result.stderr[:600]}"
             )
         return result
+
+    def restore_runtime_privileges(self, target: PostgresTarget, revision: str) -> None:
+        """Rebuild only the packaged ACLs; imported archives carry no trusted role grants."""
+        if revision not in RESTORE_PRIVILEGE_REVISIONS:
+            raise PostgresToolError("SCHEMA_UNKNOWN", "no runtime privilege contract for this schema")
+        try:
+            policy = Path(__file__).with_name("recovery_runtime_grants.sql").read_text("utf-8")
+        except OSError as error:
+            raise PostgresToolError("BACKUP_TOOL_UNAVAILABLE", "missing restore privilege policy") from error
+        with _restore_transaction(target) as connection:
+            revisions = connection.exec_driver_sql(
+                "select version_num from public.alembic_version"
+            ).scalars().all()
+            if revisions != [revision]:
+                raise PostgresToolError("SCHEMA_UNKNOWN", "restore privilege schema changed")
+            connection.exec_driver_sql(policy, execution_options={"no_parameters": True})
+            _require_restored_runtime_access(connection)
+
+    def verify_runtime_privileges(self, target: PostgresTarget) -> None:
+        """A resumed restore must prove current access before it can become READY."""
+        with _restore_transaction(target) as connection:
+            _require_restored_runtime_access(connection)
 
     def list_dump_contents(self, payload: Path) -> int:
         """`pg_restore --list` proves a custom-format archive is structurally readable."""

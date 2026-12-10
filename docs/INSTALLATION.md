@@ -1,13 +1,11 @@
-# Installing ITWorx ModelForge — historical v1.2.3 procedure
+# Installing ITWorx ModelForge
 
-At the 2026-09-23 reconciliation checkpoint, the observed production installation ran v1.2.3 at
-schema `20260909_0032` and no v1.2.3 Gitea Release object existed. The current `1.3.0-rc.1` source targets
-`20260924_0039`; its qualification is established by an exact published release record, not this
-historical guide. The steps below preserve the earlier bounded fresh-install
-procedure; do not treat them as validation of the current RC archive, production upgrade, or
-rollback. Select exact source and image identities and complete the [RC acceptance gates](operations/RC_ACCEPTANCE.md)
-before using a candidate package. See the [current-state reconciliation](quality/CURRENT_STATE_RECONCILIATION_2026-09-24.md)
-and [upgrade boundary](UPGRADE.md#source-and-schema-boundary).
+GPU Node reported version `1.2.4` on 26 November 2026. The current `1.3.0-rc.1`
+source targets schema `20261118_0040`. Use the following procedure on an isolated
+installation with its own ports, storage and credentials. Use the exact version
+and images of the package under test. A production upgrade requires a verified
+backup, an upgrade and restore rehearsal, and qualification of the exact candidate.
+See the [RC acceptance gates](operations/RC_ACCEPTANCE.md) and [upgrade guide](UPGRADE.md).
 
 
 The final RC installation procedure must be checked against its exact archive and isolated
@@ -83,10 +81,10 @@ MODELFORGE_RUNTIME_DATABASE_URL=postgresql+psycopg://modelforge_runtime:<URL-enc
 MODELFORGE_OPERATOR_API_KEY=<generated, at least 32 characters>
 MODELFORGE_BACKUP_ENCRYPTION_KEY=<generated base64 AES-256 key>
 MODELFORGE_CORS_ORIGINS=https://modelforge.example.internal
-VITE_API_BASE_URL=https://modelforge.example.internal:8000
-MODELFORGE_VERSION=1.2.3
-MODELFORGE_API_IMAGE=modelforge-api:1.2.3
-MODELFORGE_WEB_IMAGE=modelforge-web:1.2.3
+VITE_API_BASE_URL=https://modelforge.example.internal
+MODELFORGE_VERSION=<version from the verified package>
+MODELFORGE_API_IMAGE=<verified API image reference>
+MODELFORGE_WEB_IMAGE=<verified console image reference>
 ```
 
 Every setting is documented in [CONFIGURATION.md](CONFIGURATION.md), which is generated from the
@@ -106,7 +104,13 @@ The console defaults to **Password**; **Advanced: API key recovery** retains dir
 To move a port, set `MODELFORGE_API_PUBLISHED_PORT`, `MODELFORGE_WEB_PORT`,
 `MODELFORGE_POSTGRES_PORT` or `MODELFORGE_REDIS_PORT`. You never have to edit a Compose file.
 
-Then re-run the preflight with the production rules applied:
+Use the Python environment containing the API dependencies for the production
+preflight. For a source checkout, create a virtual environment and install
+the repository's backend package with `python -m pip install ./backend`.
+Run the check before starting the stack. It renders the production Compose
+configuration, checks every published TCP address and port on the local host,
+and validates the environment the API container will actually receive.
+The container checks storage permissions at startup.
 
 ```bash
 python scripts/preflight.py --production
@@ -128,7 +132,7 @@ which switches off production-only startup rules. The production overlay sets
 message like
 
 ```text
-required variable MODELFORGE_OPERATOR_API_KEY is missing a value
+required variable MODELFORGE_BACKUP_ENCRYPTION_KEY is missing a value
 ```
 
 that is the deployment refusing before it starts a single container.
@@ -140,7 +144,7 @@ path, but never derives a deployable image from a floating `latest` tag.
 To stamp build identity into the images so a running container can say where it came from:
 
 ```bash
-MODELFORGE_VERSION=1.2.3 \
+MODELFORGE_VERSION=$(cat VERSION) \
 MODELFORGE_COMMIT=$(git rev-parse HEAD) \
 MODELFORGE_BUILT_AT=$(date -u +%FT%TZ) \
 docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
@@ -169,8 +173,14 @@ Production startup re-reads the PostgreSQL catalog and refuses any drift in that
 To run bootstrap tooling yourself, or to check what a clean database would do:
 
 ```bash
-python scripts/bootstrap.py --database-url postgresql+psycopg://user:pass@127.0.0.1:5432/modelforge
+python scripts/bootstrap.py --env-file /path/to/protected/bootstrap.env
 ```
+
+For a host-side production bootstrap, configure `MODELFORGE_DATABASE_URL`
+for the non-owner runtime role and `MODELFORGE_MIGRATION_DATABASE_URL` for
+the migration owner. Both must point to the same target database and a host
+address reachable from the bootstrap process. If overriding the target on the
+command line, supply both `--database-url` and `--migration-database-url`.
 
 `bootstrap.py` is safe to run twice. Every step either creates what is missing or confirms what is
 already there and says which. Running it repeatedly on an installed system changes nothing — the

@@ -227,9 +227,11 @@ describe("LAB operator execution workspace", () => {
     vi.spyOn(api, "startLabRun").mockResolvedValue(accepted);
     const cancel = vi.spyOn(api, "cancelLabRun").mockResolvedValue(cancellationRequested);
     let poll: (() => void) | null = null;
-    vi.spyOn(window, "setInterval").mockImplementation((callback) => {
+    const scheduleInterval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((callback, delay, ...args) => {
+      if (delay !== 2500) return scheduleInterval(callback, delay, ...args);
       poll = callback as () => void;
-      return 1;
+      return -1;
     });
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
     render(<LabExecutionWorkspace role="operator" />);

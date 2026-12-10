@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Request, status
 
 from modelforge_api.api.authorization import Operator
+from modelforge_api.api.routes.agent import AgentIdentity
 from modelforge_api.api.routes.serving import Service, _authenticate_capability_client
 from modelforge_api.domain.external_creative import (
     ExternalAllocationAction,
@@ -13,6 +14,7 @@ from modelforge_api.domain.external_creative import (
     ExternalAllocationList,
     ExternalAllocationReconcile,
     ExternalAllocationResponse,
+    ExternalCreativeDemand,
     ExternalProfileObservation,
     ExternalResourceApproval,
     ExternalResourceList,
@@ -71,6 +73,15 @@ def _action(
         body.observed_peak_vram_bytes,
         body.attestation,
     )
+
+
+@router.get(
+    "/api/v1/agent/external-creative/demand",
+    response_model=ExternalCreativeDemand,
+)
+def demand(service: Service, identity: AgentIdentity) -> ExternalCreativeDemand:
+    _credential, node = identity
+    return ExternalCreativeService(service.session, service).demand(node.id)
 
 
 @router.post(

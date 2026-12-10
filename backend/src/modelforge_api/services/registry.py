@@ -313,10 +313,19 @@ class RegistryService:
         self._commit()
         return self._revision_response(revision)
 
-    def revisions(self, model_id: uuid.UUID) -> list[RevisionResponse]:
-        if not self.repo.model(model_id):
+    def page_revisions(
+        self, model_id: uuid.UUID, *, page: int, page_size: int
+    ) -> Page[RevisionResponse]:
+        if not self.repo.model_exists(model_id):
             raise RegistryNotFound("model not found")
-        return [self._revision_response(item) for item in self.repo.revisions(model_id)]
+        items, total = self.repo.page_revisions(model_id, page=page, page_size=page_size)
+        return Page(
+            items=[self._revision_response(item) for item in items],
+            page=page,
+            page_size=page_size,
+            total=total,
+            pages=math.ceil(total / page_size) if total else 0,
+        )
 
     def create_artifact(self, revision_id: uuid.UUID, request: ArtifactCreate) -> ArtifactResponse:
         if not self.repo.revision(revision_id):
@@ -344,10 +353,19 @@ class RegistryService:
         self._commit()
         return self._artifact_response(self.repo.artifact(artifact.id))  # type: ignore[arg-type]
 
-    def artifacts(self, revision_id: uuid.UUID) -> list[ArtifactResponse]:
+    def page_artifacts(
+        self, revision_id: uuid.UUID, *, page: int, page_size: int
+    ) -> Page[ArtifactResponse]:
         if not self.repo.revision(revision_id):
             raise RegistryNotFound("revision not found")
-        return [self._artifact_response(item) for item in self.repo.artifacts(revision_id)]
+        items, total = self.repo.page_artifacts(revision_id, page=page, page_size=page_size)
+        return Page(
+            items=[self._artifact_response(item) for item in items],
+            page=page,
+            page_size=page_size,
+            total=total,
+            pages=math.ceil(total / page_size) if total else 0,
+        )
 
     def create_derived(self, request: DerivedArtifactCreate) -> DerivedArtifactResponse:
         revision = self.repo.revision(request.revision_id)
@@ -412,12 +430,21 @@ class RegistryService:
         self._commit()
         return self._derived_response(self.repo.derived(artifact.id))  # type: ignore[arg-type]
 
-    def derived(self, revision_id: uuid.UUID) -> list[DerivedArtifactResponse]:
+    def page_derived_artifacts(
+        self, revision_id: uuid.UUID, *, page: int, page_size: int
+    ) -> Page[DerivedArtifactResponse]:
         if not self.repo.revision(revision_id):
             raise RegistryNotFound("revision not found")
-        return [
-            self._derived_response(item) for item in self.repo.derived_for_revision(revision_id)
-        ]
+        items, total = self.repo.page_derived_artifacts(
+            revision_id, page=page, page_size=page_size
+        )
+        return Page(
+            items=[self._derived_response(item) for item in items],
+            page=page,
+            page_size=page_size,
+            total=total,
+            pages=math.ceil(total / page_size) if total else 0,
+        )
 
     def _add_location(
         self,

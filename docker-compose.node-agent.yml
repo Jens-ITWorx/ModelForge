@@ -44,6 +44,8 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 512m
     deploy:
       resources:
         reservations:

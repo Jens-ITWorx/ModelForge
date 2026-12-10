@@ -1285,7 +1285,7 @@ def test_the_alembic_tree_is_found_from_the_repository_layout() -> None:
     assert root is not None and (root / "versions").is_dir()
     revisions = _known_alembic_revisions()
     assert revisions[0] == "20260824_0001"
-    assert revisions[-1] == "20260924_0039"
+    assert revisions[-1] == "20261118_0040"
     assert len(revisions) == len(set(revisions))
 
 

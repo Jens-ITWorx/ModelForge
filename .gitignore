@@ -121,3 +121,12 @@ temp/
 *.tmp
 *.bak
 dist-*/
+
+# Local AI-assistant and editor agent state; never part of the source tree
+.claude/
+.codex/
+.agents/
+.cursor/
+AGENTS.md
+CLAUDE.md
+GEMINI.md

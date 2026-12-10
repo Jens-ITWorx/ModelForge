@@ -24,7 +24,7 @@ from modelforge_api.services.transient_payloads import MemoryPayloadStore
 from tests.test_dispatch_context import operator_fixture
 
 _PRIOR = "20260923_0037"
-_CURRENT = "20260924_0039"
+_HEAD = "20261118_0040"  # merge of the RC line with the live 0032a line
 
 
 def test_managed_postgresql_lab_migration_and_concurrent_idempotent_start(
@@ -74,7 +74,7 @@ def test_managed_postgresql_lab_migration_and_concurrent_idempotent_start(
 
         alembic.upgrade(migration, "head")
         with runtime_engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == _CURRENT
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == _HEAD
             assert connection.scalar(
                 text("SELECT has_table_privilege(current_user, 'lab_execution_runs', 'SELECT')")
             )

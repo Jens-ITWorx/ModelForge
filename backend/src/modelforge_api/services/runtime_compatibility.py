@@ -109,6 +109,7 @@ class CustomInspector(CompatibilityInspector):
 
 
 INSPECTORS: dict[str, CompatibilityInspector] = {
+    "ollama": LlamaCppInspector(),
     "sentence_transformers": TransformersInspector(sentence_transformers=True),
     "qwen3_reranker": TransformersInspector(sentence_transformers=False),
     "transformers_trocr": TransformersInspector(sentence_transformers=False),

@@ -24,7 +24,7 @@ from pathlib import Path
 
 #: Schema revisions this application version can run against, oldest first. The application refuses
 #: to serve against anything outside this list rather than guessing.
-SUPPORTED_SCHEMA_REVISIONS: tuple[str, ...] = ("20260924_0039",)
+SUPPORTED_SCHEMA_REVISIONS: tuple[str, ...] = ("20261118_0040",)
 
 #: The revision a clean installation and a completed upgrade must both arrive at.
 TARGET_SCHEMA_REVISION = SUPPORTED_SCHEMA_REVISIONS[-1]
@@ -45,12 +45,14 @@ SUPPORTED_UPGRADE_SOURCE_SCHEMA_REVISIONS: tuple[str, ...] = (
     "20260909_0030",
     "20260909_0031",
     "20260909_0032",
+    "20260909_0032a",
     "20260909_0033",
     "20260910_0034",
     "20260911_0035",
     "20260923_0036",
     "20260923_0037",
     "20260924_0038",
+    "20260924_0039",
     TARGET_SCHEMA_REVISION,
 )
 

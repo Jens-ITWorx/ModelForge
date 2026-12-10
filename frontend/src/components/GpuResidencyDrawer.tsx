@@ -92,9 +92,10 @@ function CapacityBreakdown({ budget }: { budget: SchedulerBudget }) {
   </figure>;
 }
 
-function GpuDrawer({ snapshot, projects, budgetsLoaded, onNavigate, onClose }: {
+function GpuDrawer({ snapshot, projects, deploymentsLoaded, budgetsLoaded, onNavigate, onClose }: {
   snapshot: GpuSnapshot;
   projects: ProjectWorkspaceView[];
+  deploymentsLoaded: boolean;
   budgetsLoaded: boolean;
   onNavigate?: (route: RouteKey, path?: string) => void;
   onClose: () => void;
@@ -131,8 +132,8 @@ function GpuDrawer({ snapshot, projects, budgetsLoaded, onNavigate, onClose }: {
       {!budgetsLoaded ? <div className="gpu-observability-note"><AlertTriangle size={16} /><span>Schedulerbudgets zijn niet geladen; alleen direct ontvangen node-telemetrie wordt getoond.</span></div> : null}
 
       <section className="gpu-residency-list-section">
-        <div className="simple-section-heading"><div><span className="eyebrow">GELADEN MODELLEN</span><h3>{loaded.length ? `${loaded.length} runtime${loaded.length === 1 ? "" : "s"} geladen` : "Geen geladen runtime gemeld"}</h3><p>Alleen residencies met status warm, busy of idle gelden hier als geladen.</p></div></div>
-        {loaded.length ? <ol className="gpu-residency-list">{loaded.map((deployment) => <ResidencyRow key={deployment.id} deployment={deployment} projects={projects} onNavigate={onNavigate} />)}</ol> : <p className="gpu-empty">Er zijn momenteel geen modellen in GPU-geheugen geladen.</p>}
+        <div className="simple-section-heading"><div><span className="eyebrow">GELADEN MODELLEN</span><h3>{!deploymentsLoaded ? "Runtimegegevens niet beschikbaar" : loaded.length ? `${loaded.length} runtime${loaded.length === 1 ? "" : "s"} geladen` : "Geen geladen runtime gemeld"}</h3><p>Alleen residencies met status warm, busy of idle gelden hier als geladen.</p></div></div>
+        {loaded.length ? <ol className="gpu-residency-list">{loaded.map((deployment) => <ResidencyRow key={deployment.id} deployment={deployment} projects={projects} onNavigate={onNavigate} />)}</ol> : deploymentsLoaded ? <p className="gpu-empty">ModelForge meldt geen geladen runtime voor deze GPU.</p> : null}
       </section>
 
       {transitional.length ? <section className="gpu-transition-list"><span className="eyebrow">OVERGANGEN</span><p>{transitional.map((deployment) => `${capabilityLabel(deployment.capability)} (${residencyLabel(deployment.residency?.state ?? "unknown")})${deployment.resource_envelope?.required_vram_bytes ? ` · vereist ${formatGpuBytes(deployment.resource_envelope.required_vram_bytes)}` : ""}`).join(" · ")}</p></section> : null}
@@ -141,20 +142,21 @@ function GpuDrawer({ snapshot, projects, budgetsLoaded, onNavigate, onClose }: {
   </div>;
 }
 
-export function GpuResidencyCard({ hardware, deployments, budgets, budgetsLoaded, projects, onNavigate }: {
+export function GpuResidencyCard({ hardware, deployments, deploymentsLoaded, budgets, budgetsLoaded, projects, onNavigate }: {
   hardware: HardwareState | null;
   deployments: CapabilityDeployment[];
   budgets: SchedulerBudget[];
+  deploymentsLoaded: boolean;
   budgetsLoaded: boolean;
   projects: ProjectWorkspaceView[];
   onNavigate?: (route: RouteKey, path?: string) => void;
 }) {
-  const snapshots = useMemo(() => gpuSnapshots(hardware, deployments, budgets), [hardware, deployments, budgets]);
+  const snapshots = useMemo(() => gpuSnapshots(hardware, deploymentsLoaded ? deployments : [], budgetsLoaded ? budgets : []), [hardware, deployments, deploymentsLoaded, budgets, budgetsLoaded]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selected = snapshots.find((snapshot) => snapshot.accelerator.id === selectedId) ?? null;
-  const loadedCount = snapshots.flatMap((snapshot) => snapshot.deployments).filter((deployment) => loadedStates.has((deployment.residency?.state ?? "").toLowerCase())).length;
   const primary = snapshots[0] ?? null;
+  const loadedCount = (primary?.deployments ?? []).filter((deployment) => loadedStates.has((deployment.residency?.state ?? "").toLowerCase())).length;
 
   if (!primary) return <section className="gpu-card-unavailable" aria-label="GPU-capaciteit"><Cpu size={18} /><div><strong>GPU-status niet beschikbaar</strong><small>Er is nog geen acceleratorinventaris ontvangen.</small></div></section>;
   const budget = primary.budget;
@@ -165,9 +167,9 @@ export function GpuResidencyCard({ hardware, deployments, budgets, budgetsLoaded
   return <>
     <button ref={triggerRef} className="gpu-observability-card" onClick={() => setSelectedId(primary.accelerator.id)} aria-haspopup="dialog">
       <span className="gpu-card-icon"><Gauge size={18} /></span>
-      <span><small>GPU-CAPACITEIT</small><strong>{primary.accelerator.name}</strong><em>{loadedCount} geladen runtime{loadedCount === 1 ? "" : "s"} · {formatGpuBytes(budget?.observed_used_vram_bytes ?? primary.accelerator.telemetry?.used_vram_bytes.value)} gebruikt</em></span>
+      <span><small>GPU-CAPACITEIT</small><strong>{primary.accelerator.name}</strong><em>{deploymentsLoaded ? `${loadedCount} geladen runtime${loadedCount === 1 ? "" : "s"}` : "Runtimegegevens niet beschikbaar"} · {formatGpuBytes(budget?.observed_used_vram_bytes ?? primary.accelerator.telemetry?.used_vram_bytes.value)} gebruikt</em></span>
       <span className={`status-pill ${budget?.pressure ? "attention" : "healthy"}`}>{budget?.pressure_state ?? primary.accelerator.status}</span>
     </button>
-    {selected ? <GpuDrawer snapshot={selected} projects={projects} budgetsLoaded={budgetsLoaded} onNavigate={onNavigate} onClose={closeDrawer} /> : null}
+    {selected ? <GpuDrawer snapshot={selected} projects={projects} deploymentsLoaded={deploymentsLoaded} budgetsLoaded={budgetsLoaded} onNavigate={onNavigate} onClose={closeDrawer} /> : null}
   </>;
 }

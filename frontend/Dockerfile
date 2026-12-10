@@ -43,8 +43,8 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 # signed package upgrade and immutable file assembly. It works with a read-only root filesystem
 # plus a tmpfs for its caches.
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY security-headers.inc.template /etc/nginx/security-headers.inc.template
+COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0644 security-headers.inc.template /etc/nginx/security-headers.inc.template
 
 # The bundle's API origin is compiled in at build time, so the connect-src that protects it is
 # derived from the same argument rather than maintained separately and allowed to drift. Only the
@@ -57,6 +57,7 @@ RUN set -eu; \
     rm /etc/nginx/security-headers.inc.template; \
     grep -q "connect-src ${API_ORIGIN};" /etc/nginx/conf.d/security-headers.inc
 USER nginx
+RUN nginx -t
 
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --retries=5 \

@@ -23,18 +23,23 @@ class ServingReconciliationService:
         self.engine = engine
         self._stop = asyncio.Event()
 
+    def _reconcile_once(self) -> None:
+        with Session(self.engine) as session:
+            ServingService(
+                session,
+                self.settings,
+                ManifestRegistry(self.settings.config_root),
+                RedisPayloadStore(self.settings.redis_url),
+                actor_type="system",
+                actor_id="serving-reconciler",
+            ).reconcile()
+
     async def run(self) -> None:
         while not self._stop.is_set():
             try:
-                with Session(self.engine) as session:
-                    ServingService(
-                        session,
-                        self.settings,
-                        ManifestRegistry(self.settings.config_root),
-                        RedisPayloadStore(self.settings.redis_url),
-                        actor_type="system",
-                        actor_id="serving-reconciler",
-                    ).reconcile()
+                # Row locks may wait for a request to release its session. Keep
+                # the event loop available to finish those HTTP requests.
+                await asyncio.to_thread(self._reconcile_once)
             except (OSError, RuntimeError, ValueError, ServingError, redis.RedisError,
                     SQLAlchemyError) as error:
                 # Database/Redis failures must not silently terminate reconciliation. Exception

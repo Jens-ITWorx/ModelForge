@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 RuntimeAdapterName = Literal[
+    "ollama",
     "sentence_transformers",
     "qwen3_reranker",
     "transformers_trocr",
@@ -101,6 +102,7 @@ class RuntimeProfileResponse(RuntimeProfileCreate):
     adapter: str
     runtime_version: str
     image_digest: str
+    artifact_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     version: int
     fingerprint: str
     health_contract: dict[str, Any]

@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -24,6 +25,7 @@ from modelforge_runtime_worker.contracts import (
     AgentServingJobComplete,
     AgentServingJobLease,
 )
+from modelforge_runtime_worker.default_model import ExternalDemand
 from modelforge_runtime_worker.probe import (
     ProbeFailure,
     child_entry,
@@ -693,3 +695,59 @@ def test_worker_state_report_contains_no_artifact_path_or_request_content(tmp_pa
     assert report["state"] == "cold"
     assert "artifact" not in serialized
     assert "ModelForge serving" not in serialized
+
+
+class DemandTransport(FakeTransport):
+    def __init__(self, demand: dict[str, Any] | Exception) -> None:
+        super().__init__()
+        self.demand = demand
+
+    def external_creative_demand(self, _credential: str) -> dict[str, Any]:
+        if isinstance(self.demand, Exception):
+            raise self.demand
+        return self.demand
+
+
+def test_worker_reads_the_external_creative_demand_for_the_keeper(tmp_path: Path) -> None:
+    worker = RuntimeWorker(make_settings(tmp_path), DemandTransport({"queued": 2, "granted": 1}))
+    assert worker._external_demand() == ExternalDemand(queued=2, granted=1)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.HTTPStatusError(
+            "route missing on a control plane that is not rolled out yet",
+            request=httpx.Request("GET", "https://control-plane/"),
+            response=httpx.Response(404),
+        ),
+        httpx.ConnectError("control plane unavailable"),
+        {"queued": "many"},
+    ],
+)
+def test_worker_treats_an_unreadable_demand_as_none(
+    tmp_path: Path, failure: dict[str, Any] | Exception
+) -> None:
+    worker = RuntimeWorker(make_settings(tmp_path), DemandTransport(failure))
+    assert worker._external_demand() == ExternalDemand()
+
+
+def test_worker_without_the_transport_method_has_no_demand(tmp_path: Path) -> None:
+    worker = RuntimeWorker(make_settings(tmp_path), FakeTransport())
+    assert worker._external_demand() == ExternalDemand()
+
+
+def test_transport_reads_the_demand_route_with_the_node_credential() -> None:
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"queued": 1, "granted": 0})
+
+    transport = RuntimeTransport("https://control-plane", 5, True)
+    transport.client = httpx.Client(
+        base_url="https://control-plane", transport=httpx.MockTransport(respond)
+    )
+    assert transport.external_creative_demand("node-secret") == {"queued": 1, "granted": 0}
+    assert seen[0].url.path == "/api/v1/agent/external-creative/demand"
+    assert seen[0].headers["authorization"] == "Bearer node-secret"

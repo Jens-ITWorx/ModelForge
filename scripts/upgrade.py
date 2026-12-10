@@ -255,7 +255,7 @@ def apply_migrations(database_url: str) -> tuple[str | None, str, float]:
         )
     config = Config(str(ROOT / "backend" / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "backend" / "alembic"))
-    config.set_main_option("sqlalchemy.url", database_url)
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     command.upgrade(config, "head")
     with engine.connect() as connection:
         after = connection.execute(text("select version_num from alembic_version")).scalar_one()
@@ -266,8 +266,9 @@ def apply_migrations(database_url: str) -> tuple[str | None, str, float]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database-url", required=True)
-    parser.add_argument("--plan", action="store_true", help="preflight only")
-    parser.add_argument("--apply", action="store_true", help="preflight, then migrate")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plan", action="store_true", help="preflight only")
+    mode.add_argument("--apply", action="store_true", help="preflight, then migrate")
     parser.add_argument(
         "--allow-without-backup",
         action="store_true",
@@ -275,8 +276,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--report", default=None)
     args = parser.parse_args(argv)
-    if not (args.plan or args.apply):
-        parser.error("choose --plan or --apply")
 
     print(f"{PRODUCT_NAME} upgrade to {PRODUCT_VERSION}", flush=True)
     plan = build_plan(args.database_url, require_backup=not args.allow_without_backup)

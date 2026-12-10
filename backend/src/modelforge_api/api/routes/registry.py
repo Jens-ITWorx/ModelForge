@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import math
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from modelforge_api.api.authorization import require_admin, require_operator, require_viewer
@@ -40,18 +38,6 @@ def get_registry_service(session: Annotated[Session, Depends(get_session)]) -> R
 
 
 Service = Annotated[RegistryService, Depends(get_registry_service)]
-
-
-def page_values[T: BaseModel](items: list[T], page: int, page_size: int) -> Page[T]:
-    total = len(items)
-    start = (page - 1) * page_size
-    return Page(
-        items=items[start : start + page_size],
-        page=page,
-        page_size=page_size,
-        total=total,
-        pages=math.ceil(total / page_size) if total else 0,
-    )
 
 
 @router.get("/models", response_model=Page[ModelResponse])
@@ -131,7 +117,7 @@ def list_revisions(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> Page[RevisionResponse]:
-    return page_values(service.revisions(model_id), page, page_size)
+    return service.page_revisions(model_id, page=page, page_size=page_size)
 
 
 @router.post(
@@ -163,7 +149,7 @@ def list_artifacts(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> Page[ArtifactResponse]:
-    return page_values(service.artifacts(revision_id), page, page_size)
+    return service.page_artifacts(revision_id, page=page, page_size=page_size)
 
 
 @router.post(
@@ -208,7 +194,7 @@ def list_derived_artifacts(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> Page[DerivedArtifactResponse]:
-    return page_values(service.derived(revision_id), page, page_size)
+    return service.page_derived_artifacts(revision_id, page=page, page_size=page_size)
 
 
 @router.post(

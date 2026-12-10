@@ -53,7 +53,7 @@ def _migration():
     return module
 
 
-def test_deployed_migration_content_remains_frozen_and_graph_is_linear() -> None:
+def test_deployed_migration_content_remains_frozen_and_rc_chain_is_linear() -> None:
     for name, digest in FROZEN.items():
         # Normalize checkout line endings only; the deployed repository blobs are LF.
         assert (
@@ -63,7 +63,15 @@ def test_deployed_migration_content_remains_frozen_and_graph_is_linear() -> None
     config = Config()
     config.set_main_option("script_location", str(ROOT / "alembic"))
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_heads() == ["20260924_0039"]
+    # The RC chain stays linear; its only join is the merge revision with the 1.2.4 production
+    # line (20260909_0032a), which descends from the same 0032 baseline.
+    assert graph.get_heads() == ["20261118_0040"]
+    assert set(graph.get_revision("20261118_0040").down_revision) == {
+        "20260924_0039", "20260909_0032a",
+    }
+    assert graph.get_revision("20260909_0032a").down_revision == "20260909_0032"
+    merges = [script.revision for script in graph.walk_revisions() if script.is_merge_point]
+    assert merges == ["20261118_0040"]
     assert Path(graph.get_revision("20260909_0029").path).name in FROZEN
     assert Path(graph.get_revision("20260909_0030").path).name in FROZEN
     assert graph.get_revision("20260909_0033").down_revision == "20260909_0032"

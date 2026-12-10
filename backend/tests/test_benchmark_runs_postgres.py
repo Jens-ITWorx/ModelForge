@@ -38,7 +38,7 @@ from modelforge_api.services.transient_payloads import MemoryPayloadStore
 from tests.test_dispatch_context import operator_fixture
 
 _PRIOR = "20260924_0038"
-_CURRENT = "20260924_0039"
+_HEAD = "20261118_0040"  # merge of the RC line with the live 0032a line
 _LIFECYCLE_OPT_IN = "managed-validation-v1"
 
 
@@ -241,7 +241,7 @@ def test_managed_postgresql_benchmark_migration_race_and_restart(
                 )
 
         command.upgrade(migration, "head")
-        assert _current_revision(owner_engine) == _CURRENT
+        assert _current_revision(owner_engine) == _HEAD
 
         column_metadata = {
             column["name"]: column for column in inspect(owner_engine).get_columns("benchmark_runs")
@@ -298,7 +298,7 @@ def test_managed_postgresql_benchmark_migration_race_and_restart(
             connection.execute(BenchmarkRun.__table__.insert().values(historical_values))
 
         with runtime_engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == _CURRENT
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == _HEAD
             for privilege in ("SELECT", "INSERT", "UPDATE"):
                 assert connection.scalar(
                     text("SELECT has_table_privilege(current_user, 'benchmark_runs', :privilege)"),
@@ -419,7 +419,7 @@ def test_managed_postgresql_benchmark_migration_race_and_restart(
         # The downgrade must refuse to erase operator history and leave the migrated schema live.
         with pytest.raises(RuntimeError, match="Operator benchmark history exists"):
             command.downgrade(migration, _PRIOR)
-        assert _current_revision(owner_engine) == _CURRENT
+        assert _current_revision(owner_engine) == _HEAD
         with Session(owner_engine) as session:
             assert session.get(BenchmarkRun, benchmark_run_id) is not None
             assert session.get(BenchmarkRun, legacy_run_id) is not None

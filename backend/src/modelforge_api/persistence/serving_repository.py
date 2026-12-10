@@ -224,13 +224,13 @@ class ServingRepository:
         )
 
     def residency(
-        self, deployment_id: uuid.UUID, *, lock: bool = False
+        self, deployment_id: uuid.UUID, *, lock: bool = False, skip_locked: bool = False
     ) -> ResidencyAllocation | None:
         query = select(ResidencyAllocation).where(
             ResidencyAllocation.capability_deployment_id == deployment_id
         )
         if lock:
-            query = query.with_for_update()
+            query = query.with_for_update(skip_locked=skip_locked)
         return self.session.scalar(query)
 
     def accelerator_residencies(self, accelerator_id: uuid.UUID) -> list[ResidencyAllocation]:

@@ -34,6 +34,10 @@ def _create_0038_benchmark_table(engine) -> None:
         connection.exec_driver_sql(
             "INSERT INTO alembic_version (version_num) VALUES (?)", (_PRIOR,)
         )
+        # create_all also built the 1.2.4 CPU tables, so that branch (0032a) is applied too.
+        connection.exec_driver_sql(
+            "INSERT INTO alembic_version (version_num) VALUES (?)", ("20260909_0032a",)
+        )
 
 
 def _insert_legacy_benchmark_run(engine) -> str:

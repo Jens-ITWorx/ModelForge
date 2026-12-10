@@ -82,6 +82,9 @@ class AccountingSnapshot:
     attribution: AttributionConfidence
     invariant_delta_bytes: int
     pressure: PressureState
+    # True while a managed residency on this accelerator was released after the latest GPU
+    # telemetry sample: the observed usage still counts the freed memory as external.
+    measurement_settling: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,7 @@ class PlacementInput:
     runtime_healthy: bool
     node_eligible: bool
     deadline_remaining_ms: float | None = None
+    exclusive_reservation: bool = False
 
 
 @dataclass(frozen=True)
@@ -273,6 +277,17 @@ def plan_placement(
     elif policy.lab_paused and PRIORITY_RANK.get(request.priority, 4) >= PRIORITY_RANK["lab"]:
         verdict = PlacementVerdict.REJECT_POLICY
         reasons.append("POLICY_BLOCKED")
+    elif request.exclusive_reservation:
+        # An exclusive external grant (LoRA training) owns the card; a resident hit could
+        # silently reload weights the residency record still counts as loaded.
+        verdict = (
+            PlacementVerdict.QUEUE
+            if global_queue_depth < policy.global_queue_limit
+            else PlacementVerdict.REJECT_CAPACITY
+        )
+        reasons.append(
+            "EXCLUSIVE_EXTERNAL_RESERVATION" if verdict is PlacementVerdict.QUEUE else "QUEUE_FULL"
+        )
     elif (
         request.deadline_remaining_ms is not None
         and not request.is_resident
@@ -337,6 +352,15 @@ def plan_placement(
             verdict = PlacementVerdict.REJECT_CAPACITY
             reasons.append("INSUFFICIENT_SCHEDULABLE_VRAM")
             evictions = []
+    if (
+        verdict is PlacementVerdict.REJECT_CAPACITY
+        and snapshot.measurement_settling
+        and set(reasons) <= {"INSUFFICIENT_SCHEDULABLE_VRAM", "EXTERNAL_GPU_PRESSURE"}
+    ):
+        # Memory a managed runtime just released is not yet visible in telemetry. Waiting for
+        # the next sample is safe (admission re-plans from fresh evidence); refusing is not.
+        verdict = PlacementVerdict.QUEUE
+        reasons = ["VRAM_RELEASE_SETTLING"]
     after = max(
         0,
         snapshot.schedulable_bytes

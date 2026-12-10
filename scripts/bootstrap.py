@@ -24,6 +24,7 @@ from typing import Any
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +44,7 @@ from modelforge_api.services.observability import ObservabilityService  # noqa: 
 from modelforge_api.services.project_registry import sync_project_registry  # noqa: E402
 from modelforge_api.services.recovery import RecoveryService  # noqa: E402
 from modelforge_api.services.registry import seed_candidate_registry  # noqa: E402
+from modelforge_api.services.startup_validation import validate_settings  # noqa: E402
 from modelforge_api.settings import Settings  # noqa: E402
 
 
@@ -99,7 +101,7 @@ def wait_for_database(url: str, report: BootstrapReport, timeout: float = 120.0)
     raise SystemExit(f"the database never became reachable within {timeout:.0f}s (last: {last})")
 
 
-def migrate(url: str, report: BootstrapReport) -> str:
+def migrate(url: str, report: BootstrapReport, *, fresh_or_current_only: bool = False) -> str:
     started = time.time()
     engine = create_engine(url)
     with engine.connect() as connection:
@@ -109,9 +111,15 @@ def migrate(url: str, report: BootstrapReport) -> str:
             if had_schema
             else None
         )
+    if fresh_or_current_only and had_schema and before != TARGET_SCHEMA_REVISION:
+        engine.dispose()
+        raise SystemExit(
+            f"existing schema {before or '(unstamped)'} requires scripts/upgrade.py "
+            "and its verified-backup preflight"
+        )
     config = Config(str(ROOT / "backend" / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "backend" / "alembic"))
-    config.set_main_option("sqlalchemy.url", url)
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(config, "head")
     with engine.connect() as connection:
         after = connection.execute(text("select version_num from alembic_version")).scalar_one()
@@ -163,7 +171,7 @@ def seed(url: str, settings: Settings, report: BootstrapReport) -> None:
     engine.dispose()
 
 
-def verify(url: str, settings: Settings, report: BootstrapReport) -> None:
+def verify(url: str, report: BootstrapReport) -> None:
     engine = create_engine(url)
     with engine.connect() as connection:
         revision = connection.execute(text("select version_num from alembic_version")).scalar_one()
@@ -177,7 +185,8 @@ def verify(url: str, settings: Settings, report: BootstrapReport) -> None:
         duplicates = connection.execute(
             text(
                 "select count(*) from (select capability_contract_id from capability_deployments "
-                "where status='stable' group by capability_contract_id having count(*) > 1) as d"
+                    "where production and status='stable' "
+                    "group by capability_contract_id having count(*) > 1) as d"
             )
         ).scalar_one()
     engine.dispose()
@@ -192,24 +201,14 @@ def verify(url: str, settings: Settings, report: BootstrapReport) -> None:
         "OK" if duplicates == 0 else "VIOLATED",
         f"{duplicates} contract(s) with more than one stable deployment",
     )
-    has_operator_key = settings.operator_api_key is not None
-    report.record(
-        "operator credential",
-        "PRESENT" if has_operator_key else "MISSING",
-        "supplied through configuration"
-        if has_operator_key
-        else "set MODELFORGE_OPERATOR_API_KEY before serving",
-    )
-    if not has_operator_key and settings.env == "production":
-        raise SystemExit(
-            "refusing to finish: production requires MODELFORGE_OPERATOR_API_KEY. ModelForge "
-            "never mints its own admin secret, because it would have no way to tell you it did."
-        )
+    if compatibility is not Compatibility.COMPATIBLE or duplicates:
+        raise SystemExit("bootstrap verification failed: inspect the schema and stable deployments")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--database-url", default=None)
+    parser.add_argument("--database-url", help="runtime connection for seeding and verification")
+    parser.add_argument("--migration-database-url", help="schema-owner connection for Alembic")
     parser.add_argument("--env-file", default=None)
     parser.add_argument("--report", default=None)
     parser.add_argument("--skip-seed", action="store_true")
@@ -221,14 +220,33 @@ def main(argv: list[str] | None = None) -> int:
         else Settings()
     )
     url = args.database_url or settings.database_url
+    owner_url = args.migration_database_url
+    if not args.database_url and not owner_url and settings.migration_database_url is not None:
+        owner_url = settings.migration_database_url.get_secret_value()
+    if settings.env == "production" and not owner_url:
+        parser.error("supply a separate migration database URL for the production target")
+    owner_url = owner_url or url
+    runtime_target = make_url(url)
+    migration_target = make_url(owner_url)
+    if (runtime_target.host, runtime_target.port or 5432, runtime_target.database) != (
+        migration_target.host, migration_target.port or 5432, migration_target.database
+    ):
+        parser.error("migration and runtime connections must target the same host, port and database")
+    if settings.env == "production" and migration_target.username != "modelforge":
+        parser.error("the production migration connection must directly authenticate as modelforge")
+    settings = settings.model_copy(update={"database_url": url, "migration_database_url": None})
+    if settings.env == "production":
+        validation = validate_settings(settings, check_storage=False)
+        if not validation.ok:
+            parser.error("\n".join(str(problem) for problem in validation.problems))
 
     report = BootstrapReport()
     print(f"{PRODUCT_NAME} {PRODUCT_VERSION} — bootstrap", flush=True)
     wait_for_database(url, report)
-    migrate(url, report)
+    migrate(owner_url, report, fresh_or_current_only=settings.env == "production")
     if not args.skip_seed:
         seed(url, settings, report)
-    verify(url, settings, report)
+    verify(url, report)
 
     for step in report.steps:
         print(f"  {step.outcome:16} {step.name:28} {step.detail} ({step.seconds:.2f}s)", flush=True)

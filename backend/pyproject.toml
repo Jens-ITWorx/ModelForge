@@ -21,7 +21,7 @@ dependencies = [
   "cryptography==50.0.1",
   "redis==6.4.0",
   "httpx==0.28.1",
-  "msgpack==1.2.2",
+  "msgpack==1.2.3",
   "huggingface-hub==1.29.0",
   "nvidia-ml-py==13.610.43",
   "psutil==7.2.2",

@@ -20,6 +20,9 @@ from modelforge_api.domain.serving import (
     AgentServingJobLease,
     AgentServingStateAck,
     AgentServingStateReport,
+    AssistantConnectivityResponse,
+    AssistantInvokeRequest,
+    AssistantInvokeResponse,
     CapabilityDeploymentResponse,
     CapabilityExperimentCreate,
     CapabilityExperimentResponse,
@@ -152,6 +155,30 @@ VisionEmbeddingClient = Annotated[ServiceClient, Depends(authenticate_vision_emb
 SpeechTranscriptionClient = Annotated[
     ServiceClient, Depends(authenticate_speech_transcription_client)
 ]
+
+
+def authenticate_assistant_client(
+    request: Request, service: Service,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> ServiceClient:
+    return _authenticate_capability_client(request, service, authorization, "assistant.ops@1")
+
+
+AssistantClient = Annotated[ServiceClient, Depends(authenticate_assistant_client)]
+
+
+@router.get("/api/v1/capabilities/assistant.ops@1/check", response_model=AssistantConnectivityResponse)
+def check_assistant_connectivity(request: Request, response: Response, service: Service, client: AssistantClient) -> AssistantConnectivityResponse:
+    response.headers["Cache-Control"] = "no-store"
+    service.audit.write("PROJECT_CONNECTIVITY_CHECKED", "service_client", str(client.id), {"capability": "assistant.ops@1"})
+    service.session.commit()
+    return AssistantConnectivityResponse(client_id=client.id, project_key=service.client_response(client).project_key,
+                                         correlation_id=request.state.correlation_id, **service.assistant_readiness(client))
+
+
+@router.post("/api/v1/capabilities/assistant.ops@1/invoke", response_model=AssistantInvokeResponse)
+def invoke_assistant(request: AssistantInvokeRequest, service: Service, client: AssistantClient) -> AssistantInvokeResponse:
+    return service.invoke_assistant(request, client)
 
 
 def authenticate_check_client(

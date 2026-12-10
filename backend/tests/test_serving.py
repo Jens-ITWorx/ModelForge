@@ -776,6 +776,123 @@ def test_real_gateway_path_uses_scheduler_cold_load_then_warm_reuse(session: Ses
     assert history[0].latency_breakdown["worker_total"] >= 0
 
 
+def test_gateway_loads_again_after_the_same_worker_reports_cold(session: Session) -> None:
+    base, candidate, node = setup_m5(session)
+    _approval, deployment = approve_and_promote(base, candidate.id)
+    service = InlineWorkerServingService(session, base.settings, base.manifests, base.payload_store)
+    created = service.create_client(
+        ServiceClientCreate(name="cold-cycle-client", allowed_capabilities=["rag.embedding@1"])
+    )
+    cold_report = AgentServingStateReport(
+        worker_instance_id="inline-worker",
+        deployment_id=deployment.id,
+        state="cold",
+        load_count=0,
+        observed_at=datetime.now(UTC),
+        generation=42,
+    )
+    service.report_state(node, cold_report)
+    client = service.authenticate(f"Bearer {created.credential}", "rag.embedding@1")
+    first = service.invoke(EmbeddingInvokeRequest(input="initial load"), client)
+
+    service.report_state(node, cold_report.model_copy(update={"observed_at": datetime.now(UTC)}))
+    client = service.authenticate(f"Bearer {created.credential}", "rag.embedding@1")
+    second = service.invoke(EmbeddingInvokeRequest(input="load again after release"), client)
+
+    assert first.execution.cold and second.execution.cold
+    assert first.execution.load_count == 1 and second.execution.load_count == 2
+    loads = list(session.scalars(select(ServingJob).where(ServingJob.operation == "load")))
+    assert [job.status for job in loads] == ["completed", "completed"]
+
+
+@pytest.mark.parametrize("fail_before_enqueue", [False, True])
+def test_gateway_can_retry_a_failed_cold_load(
+    session: Session, monkeypatch: pytest.MonkeyPatch, fail_before_enqueue: bool
+) -> None:
+    base, candidate, _node = setup_m5(session)
+    _approval, deployment = approve_and_promote(base, candidate.id)
+    service = InlineWorkerServingService(session, base.settings, base.manifests, base.payload_store)
+    created = service.create_client(
+        ServiceClientCreate(name="cold-retry-client", allowed_capabilities=["rag.embedding@1"])
+    )
+    request = EmbeddingInvokeRequest(input="cold load retry")
+    enqueue = service._enqueue_job
+    wait = service._wait_job
+
+    def reject_enqueue(*args, **kwargs):
+        raise ServingError(503, "RUNTIME_UNAVAILABLE", "load could not be queued")
+
+    def fail_load(job_id: uuid.UUID, deadline: float):
+        job = service.repo.job(job_id)
+        assert job is not None and job.operation == "load"
+        node = service.repo.node(job.compute_node_id)
+        assert node is not None
+        claim = service.claim_next(node)
+        assert claim is not None and claim.job_id == job_id
+        service.fail_job(job_id, node, AgentServingJobFailure(
+            lease_token=claim.lease_token,
+            worker_instance_id="cold-load-worker",
+            failure_code="RUNTIME_UNAVAILABLE",
+            failure_message="worker could not load model",
+        ))
+        return ServingService._wait_job(service, job_id, deadline)
+
+    if fail_before_enqueue:
+        monkeypatch.setattr(service, "_enqueue_job", reject_enqueue)
+    else:
+        monkeypatch.setattr(service, "_wait_job", fail_load)
+    client = service.authenticate(f"Bearer {created.credential}", "rag.embedding@1")
+    with pytest.raises(ServingError) as error:
+        service.invoke(request, client)
+    assert error.value.code == "RUNTIME_UNAVAILABLE"
+    monkeypatch.setattr(service, "_enqueue_job", enqueue)
+    monkeypatch.setattr(service, "_wait_job", wait)
+
+    client = service.authenticate(f"Bearer {created.credential}", "rag.embedding@1")
+    result = service.invoke(request, client)
+    assert result.execution.cold and result.execution.load_count == 1
+    assert result.embedding_space_id == deployment.embedding_space.id
+    jobs = list(session.scalars(select(ServingJob).where(ServingJob.operation == "load")))
+    expected = ["completed"] if fail_before_enqueue else ["completed", "failed"]
+    assert sorted(job.status for job in jobs) == expected
+
+
+def test_reconciliation_releases_an_abandoned_client_queue_slot(session: Session) -> None:
+    service, candidate, _node = setup_m5(session)
+    _approval, deployment = approve_and_promote(service, candidate.id)
+    client = service.create_client(
+        ServiceClientCreate(name="orphaned-queue-client", allowed_capabilities=["rag.embedding@1"])
+    )
+    now = datetime.now(UTC)
+    abandoned, recent, claimed = [
+        service.repo.add(GatewayRequest(
+            request_id=uuid.uuid4(),
+            service_client_id=client.id,
+            capability_key="rag.embedding",
+            capability_version=1,
+            capability_deployment_id=deployment.id,
+            status="queued",
+            priority="production",
+            input_sha256="0" * 64,
+            input_count=1,
+            created_at=timestamp,
+        ))
+        for timestamp in (now - timedelta(hours=2), now, now - timedelta(hours=2))
+    ]
+    service._enqueue_job(
+        service.repo.deployment(deployment.id), "invoke", request=claimed,
+        key_suffix="claimed-queue-slot",
+    )
+    assert service.repo.active_client_requests(client.id) == 3
+
+    assert service.reconcile()["expired_requests"] == 1
+    assert (abandoned.status, abandoned.failure_code) == ("failed", "REQUEST_TIMEOUT")
+    assert abandoned.finished_at is not None
+    assert recent.status == claimed.status == "queued"
+    assert service.repo.active_client_requests(client.id) == 2
+    assert service.reconcile()["expired_requests"] == 0
+
+
 def test_runtime_failure_fails_gateway_and_releases_request_resources(session: Session) -> None:
     base, candidate, _node = setup_m5(session)
     _approval, deployment = approve_and_promote(base, candidate.id)
@@ -1354,7 +1471,11 @@ def test_serving_job_long_poll_claims_job_without_worker_sleep(
     def delayed_claim(node_id: uuid.UUID, now: datetime):
         nonlocal calls
         calls += 1
-        return None if calls == 1 else original(node_id, now)
+        if calls == 1:
+            session.execute(select(ServingJob.id).limit(1))
+            return None
+        assert not session.in_transaction()
+        return original(node_id, now)
 
     monkeypatch.setattr(service.repo, "claimable_job", delayed_claim)
     lease = service.claim_next(node, wait_seconds=0.1)

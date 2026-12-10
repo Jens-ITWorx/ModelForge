@@ -75,7 +75,7 @@ def test_0023_is_the_linear_auth_step_before_the_current_audit_head() -> None:
     scripts = ScriptDirectory.from_config(config)
     migration = _migration()
 
-    assert scripts.get_heads() == ["20260924_0039"]
+    assert scripts.get_heads() == ["20261118_0040"]
     assert migration.down_revision == "20260828_0022"
     assert scripts.get_revision("20260830_0024").down_revision == "20260830_0023"
     assert scripts.get_revision("20260907_0025").down_revision == "20260830_0024"
@@ -86,12 +86,17 @@ def test_0023_is_the_linear_auth_step_before_the_current_audit_head() -> None:
     assert scripts.get_revision("20260909_0030").down_revision == "20260909_0029"
     assert scripts.get_revision("20260909_0031").down_revision == "20260909_0030"
     assert scripts.get_revision("20260909_0032").down_revision == "20260909_0031"
+    assert scripts.get_revision("20260909_0032a").down_revision == "20260909_0032"
     assert scripts.get_revision("20260909_0033").down_revision == "20260909_0032"
     assert scripts.get_revision("20260910_0034").down_revision == "20260909_0033"
     assert scripts.get_revision("20260911_0035").down_revision == "20260910_0034"
     assert scripts.get_revision("20260923_0036").down_revision == "20260911_0035"
-    assert TARGET_SCHEMA_REVISION == "20260924_0039"
-    assert scripts.get_revision(TARGET_SCHEMA_REVISION).down_revision == "20260924_0038"
+    assert scripts.get_revision("20260924_0039").down_revision == "20260924_0038"
+    assert TARGET_SCHEMA_REVISION == "20261118_0040"
+    assert scripts.get_revision(TARGET_SCHEMA_REVISION).down_revision == (
+        "20260924_0039",
+        "20260909_0032a",
+    )
 
 
 def test_current_model_metadata_carries_both_exact_scope_constraints() -> None:

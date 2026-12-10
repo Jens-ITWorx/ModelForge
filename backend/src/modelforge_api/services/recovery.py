@@ -7,10 +7,10 @@ silently lose provenance, resurrect stale runtime truth, or bypass supply-chain 
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
-import re
 import shutil
 import time
 import uuid
@@ -94,6 +94,7 @@ from modelforge_api.services.recovery_crypto import (
     BackupCryptoError,
 )
 from modelforge_api.services.recovery_fingerprint import (
+    CREATIVE_CPU_RESTORE_ERROR,
     CREATIVE_RESTORE_ERROR,
     CURRENT_TRUTH_TABLES,
     SELECTED_COMPARISON_ACTIVE_STATUSES,
@@ -114,6 +115,7 @@ from modelforge_api.services.recovery_paths import (
     sha256_file,
 )
 from modelforge_api.services.recovery_postgres import (
+    RESTORE_PRIVILEGE_REVISIONS,
     PostgresEngine,
     PostgresTarget,
     PostgresToolError,
@@ -1785,12 +1787,13 @@ class RecoveryService:
         if phase is RestoreState.VALIDATING:
             return self._validate_restored(record, plan)
         if phase is RestoreState.READY:
-            checkpoint = self._verify_restored_audit_chain(
-                parse_target(plan.database_destination)
-            )
+            target = parse_target(plan.database_destination)
+            checkpoint = self._verify_restored_audit_chain(target)
+            self.engine.verify_runtime_privileges(target)
             return {
                 "state": phase.value,
                 "final_audit_verification": "PASS",
+                "runtime_privileges": "PASS",
                 "audit_event_count": checkpoint.event_count,
                 "audit_last_sequence": checkpoint.last_sequence,
                 "audit_last_event_hash": checkpoint.last_event_hash,
@@ -1854,6 +1857,8 @@ class RecoveryService:
             if staging is not None:
                 staging.unlink(missing_ok=True)
         restored_revision = self.engine.alembic_revision(target)
+        if restored_revision is not None and restored_revision in RESTORE_PRIVILEGE_REVISIONS:
+            self.engine.restore_runtime_privileges(target, restored_revision)
         self.audit.write(
             "DATABASE_RESTORED",
             AUDIT_RESOURCE,
@@ -1926,10 +1931,13 @@ class RecoveryService:
                 f"restored schema {current} is newer than this ModelForge build supports",
             )
         head = known[-1]
-        if current == head:
-            return current
-        _run_alembic_upgrade(plan.database_destination, self.settings.alembic_directory)
-        return self.engine.alembic_revision(target)
+        if current != head:
+            _run_alembic_upgrade(plan.database_destination, self.settings.alembic_directory)
+        if self.engine.alembic_revision(target) != head:
+            raise RecoveryError(409, RecoveryFailureCode.SCHEMA_UNKNOWN.value,
+                                "restored database did not reach the expected head")
+        self.engine.restore_runtime_privileges(target, head)
+        return head
 
     def _plan_artifact_recovery(
         self, record: RestoreOperation, plan: RestorePlan
@@ -2243,6 +2251,52 @@ class RecoveryService:
             "select count(*) from selected_model_comparisons "  # noqa: S608 - literal status allowlist
             f"where status in ({active}) or claim_token_hash is not null "
             "or claim_expires_at is not null") or 0)
+    def _creative_cpu_table_present(self, target: PostgresTarget) -> bool:
+        exists = self.engine.scalar(
+            target,
+            "select count(*) from information_schema.tables where table_schema='public' "
+            "and table_name='external_creative_cpu_allocations'",
+        )
+        return exists.strip() not in {"0", ""}
+
+    def _reconcile_creative_cpu_allocations(self, target: PostgresTarget) -> int:
+        """A restored CPU grant is a snapshot, never proof that the process still holds CPU.
+
+        Queued and granted reservations become uncertain with a fixed decision code. They keep
+        consuming pool capacity until the owning client reconciles them, which is the safe side:
+        ModelForge cannot know whether the external process is still running.
+        """
+
+        if not self._creative_cpu_table_present(target):
+            return 0
+        affected = int(
+            self.engine.scalar(
+                target,
+                "select count(*) from external_creative_cpu_allocations "
+                "where state in ('queued', 'granted')",
+            )
+            or 0
+        )
+        self.engine.scalar(
+            target,
+            "update external_creative_cpu_allocations set state='uncertain', "  # noqa: S608 - fixed table and state allowlist
+            f"decision_code='{CREATIVE_CPU_RESTORE_ERROR}', "
+            "uncertain_at=coalesce(uncertain_at, acquired_at, created_at), "
+            "expires_at=null where state in ('queued', 'granted')",
+        )
+        return affected
+
+    def _creative_cpu_allocation_residuals(self, target: PostgresTarget) -> int:
+        if not self._creative_cpu_table_present(target):
+            return 0
+        return int(
+            self.engine.scalar(
+                target,
+                "select count(*) from external_creative_cpu_allocations "
+                "where state in ('queued', 'granted')",
+            )
+            or 0
+        )
 
     def _reconcile_restored(self, record: RestoreOperation, plan: RestorePlan) -> dict[str, Any]:
         """Clear stale truth and apply the exact comparison interruption projection once."""
@@ -2285,6 +2339,7 @@ class RecoveryService:
             before = self.engine.scalar(target, f"select count(*) from {table}")  # noqa: S608
             self.engine.scalar(target, f"delete from {table}")  # noqa: S608
             cleared[table] = int(before or 0)
+        creative_cpu_interrupted = self._reconcile_creative_cpu_allocations(target)
 
         # Watch history is authoritative, but an in-flight metadata check is not restored truth.
         watch_table = self.engine.scalar(target,
@@ -2387,12 +2442,14 @@ class RecoveryService:
                 "suppressed_alerts": firing_alerts,
                 "notification_deliveries_held_for_review": pending_notifications,
                 "interrupted_selected_comparisons": comparisons["interrupted"],
+                "creative_cpu_allocations_interrupted": creative_cpu_interrupted,
             },
         )
         return {
             "reconciliation": "APPLIED",
             "applied_once": True,
             "cleared_current_truth": cleared,
+            "creative_cpu_allocations_interrupted": creative_cpu_interrupted,
             "pending_lifecycle_operations": pending_lifecycle,
             "pending_migration_cutovers": pending_migrations,
             "in_flight_lifecycle_operations": in_flight_lifecycle,
@@ -2496,6 +2553,9 @@ class RecoveryService:
                 "select count(*) from model_update_watches where check_token is not null or check_until is not null") or 0)
         stale_current_truth["selected_comparison_active_or_claimed"] = self._selected_comparison_residuals(target)
         stale_current_truth["creative_queued_or_granted"] = self._creative_allocation_residuals(target)
+        stale_current_truth["creative_cpu_queued_or_granted"] = (
+            self._creative_cpu_allocation_residuals(target)
+        )
         gate = {
             "database_validated": table_count >= minimum_tables and constraint_count > 0,
             # A restore is not READY while a stale lease or NVML snapshot is still presented as
@@ -3066,12 +3126,6 @@ def _artifact_lineage(
     }
 
 
-_REVISION_PATTERN = re.compile(r"^revision(?::\s*str)?\s*=\s*[\"']([^\"']+)[\"']")
-_DOWN_REVISION_PATTERN = re.compile(
-    r"^down_revision(?::[^=]*)?\s*=\s*(?:[\"']([^\"']+)[\"']|None)"
-)
-
-
 def _alembic_root(configured: Path | None = None) -> Path | None:
     """Locate the shipped Alembic tree in both the source checkout and the installed image."""
 
@@ -3107,28 +3161,40 @@ def _known_alembic_revisions(root: Path | None = None) -> tuple[str, ...]:
     directory = resolved / "versions"
     if not directory.is_dir():
         return ()
-    parents: dict[str, str | None] = {}
+    parents: dict[str, tuple[str, ...]] = {}
     for path in sorted(directory.glob("*.py")):
         revision: str | None = None
-        down: str | None = None
-        for line in path.read_text("utf-8").splitlines():
-            match = _REVISION_PATTERN.match(line)
-            if match and revision is None:
-                revision = match.group(1)
+        downs: tuple[str, ...] = ()
+        for node in ast.parse(path.read_text("utf-8")).body:
+            target: str | None = None
+            expression: ast.expr | None = None
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                target, expression = node.targets[0].id, node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                target, expression = node.target.id, node.value
+            if target not in {"revision", "down_revision"} or expression is None:
                 continue
-            down_match = _DOWN_REVISION_PATTERN.match(line)
-            if down_match and revision is not None:
-                down = down_match.group(1)
-                break
+            value = ast.literal_eval(expression)
+            if target == "revision" and isinstance(value, str):
+                revision = value
+            elif target == "down_revision":
+                # A merge revision names several parents (20261118_0040 joins the RC and
+                # production lines), so the chain is a graph rather than a list.
+                downs = (value,) if isinstance(value, str) else tuple(value or ())
         if revision:
-            parents[revision] = down
-    children = {down: revision for revision, down in parents.items() if down is not None}
+            parents[revision] = downs
+    # Topological order, oldest first; siblings in revision-id (date) order. Every shipped
+    # revision appears, and the single head is last.
+    pending = {revision: set(downs) for revision, downs in parents.items()}
     ordered: list[str] = []
-    current = next((revision for revision, down in parents.items() if down is None), None)
-    while current is not None and current not in ordered:
-        ordered.append(current)
-        current = children.get(current)
-    if len(ordered) != len(parents):  # pragma: no cover - a broken chain is a packaging error
+    while pending:
+        ready = sorted(revision for revision, downs in pending.items() if not downs - set(ordered))
+        if not ready:  # pragma: no cover - a cycle or missing parent is a packaging error
+            return tuple(sorted(parents))
+        ordered.append(ready[0])
+        del pending[ready[0]]
+    heads = set(parents) - {down for downs in parents.values() for down in downs}
+    if len(heads) != 1 or ordered[-1] not in heads:  # pragma: no cover - packaging error
         return tuple(sorted(parents))
     return tuple(ordered)
 
@@ -3469,7 +3535,7 @@ _DEFAULT_ASSETS: tuple[dict[str, Any], ...] = (
         "name": "Canonical Gitea repository host",
         "policy_key": "external.projects",
         "owner": "platform-operations",
-        "location": "ssh://git@192.0.2.10:222",
+        "location": "the configured canonical Git remote",
         "restore_method": "platform operations; a working clone plus remote suffices for DR drills",
         "rebuild_method": None,
         "readiness": RecoveryReadiness.EXTERNAL_DEPENDENCY.value,

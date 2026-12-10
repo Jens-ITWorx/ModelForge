@@ -1,24 +1,34 @@
-# Upgrade boundaries — historical v1.2.3 procedure and current RC source
+# Upgrading ModelForge
 
-> Status reconciled on 2026-09-23: no v1.2.3 Gitea Release object is published. The observed
-> production API is v1.2.3/schema `20260909_0032`; the current source line targets schema
-> `20260923_0037` and has not been production-qualified. The detailed commands below
-> retain the earlier v1.2.3/v1.2.2 schema-0024 and intermediate-RC instructions as historical
-> guidance; they are not an authorization to deploy current master or to claim migration-0037
-> recovery evidence. Use the current-state reconciliation and RC roadmap for the active candidate.
+## Release records
+
+Deployment-specific cutover and rollback records for the reference installation are kept with the
+quality evidence, for example the [1.3.0-rc.1 cutover of 2 December 2026](quality/TOWER_CUTOVER_2026-12-02.md).
+Use them as worked examples; always resolve the running revisions, images and database of your own
+installation before acting.
+
+## Production line 1.2.4 (merged from `work/appops-assistant-live`)
+
+GPU Node's previous 1.2.4 line ran at schema `20260909_0032a` with the governed operations
+assistant (`assistant.ops@1`), the shared Ollama default-model keeper (ADR 0061/0062) and
+`creative.cpu.resource@1`. That line is merged into this source. The merge revision
+`20261118_0040` joins `20260924_0039` and `20260909_0032a`; a production database at 0032a
+upgrades through 0033..0039 and then 0040 while preserving the CPU tables. The
+[rehearsal on restored GPU Node data](quality/POSTGRES_RESTORE_REHEARSAL_2026-11-26.md)
+reached `READY` with the candidate API on PostgreSQL 17.
+The assistant runbook is [operations/APPOPS_ASSISTANT.md](operations/APPOPS_ASSISTANT.md).
 
 ## Source and schema boundary
 
-The schema numbers and commands in this section describe an earlier source snapshot. The current
-`1.3.0-rc.1` source targets `20260923_0037`, while the observed production database remains at
-`20260909_0032`. Rehearse that exact upgrade and recovery path before publishing the RC.
+The following sections retain earlier upgrade procedures for operators restoring
+historical installations. Use the GPU Node section above for the last observed deployment.
 
 The previously documented v1.2.3 password hotfix was built from the v1.2.2 line and retains schema
 `20260830_0024`. The RC development branch containing this integration requires
 `20260908_0028`. A matching version string does not make these builds interchangeable:
 use the exact commit, image digests and reported schema contract.
 
-For this RC source, the upgrade tool accepts schema 0021 through 0028 and targets 0028.
+For that intermediate RC source, the upgrade tool accepted schema 0021 through 0028 and targeted 0028.
 In addition to the 0024 role boundary below, it applies migrations 0025 (configuration),
 0026 (project onboarding), 0027 (managed operator identities) and 0028 (platform secret slots).
 Back up and rehearse those migrations in the isolated RC environment before promotion;

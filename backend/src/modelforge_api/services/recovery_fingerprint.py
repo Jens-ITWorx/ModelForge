@@ -1,4 +1,4 @@
-"""Bounded semantic fingerprints over authoritative control-plane identity.
+"""Complete, memory-bounded semantic fingerprints over authoritative control-plane identity.
 
 A raw binary hash of a database file proves nothing useful about a restore: two correct
 PostgreSQL clusters holding the same logical state differ byte for byte. Instead, every
@@ -13,7 +13,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import uuid
+from collections.abc import Callable, Iterable
+from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -25,7 +29,8 @@ from sqlalchemy.orm import Session
 
 from modelforge_api.persistence.models import Base
 
-MAX_ROWS_PER_TABLE = 250_000
+_ROW_HASH_BATCH_SIZE = 16_384
+_MAX_POSTGRES_COUNT = (1 << 63) - 1
 FINGERPRINT_VERSION = "m15.2"
 LEGACY_FINGERPRINT_VERSION = "m15.1"
 AUDIT_CHECKPOINT_SOURCE_SCHEMA = "20260828_0022"
@@ -84,6 +89,40 @@ CREATIVE_TABLES = frozenset({CREATIVE_ALLOCATION_TABLE, "external_creative_resou
 CREATIVE_RESTORE_ERROR = "CREATIVE_RESTORE_INTERRUPTED"
 DEPLOYED_SOURCE_SCHEMAS = frozenset({"20260909_0029", "20260909_0030", "20260909_0031", "20260909_0032", "20260909_0033"})
 MANAGED_ACTIVATION_TABLE = "managed_operator_credential_activations"
+# creative.cpu.resource@1, backported onto the live baseline as one revision. The four tables are
+# authoritative history. Allocations that were queued or granted when a backup was taken are
+# marked uncertain by restore reconciliation, so the source fingerprint carries an exact
+# restore projection of that table instead of tolerating an arbitrary difference.
+CREATIVE_CPU_SCHEMA = "20260909_0032a"
+CREATIVE_CPU_ALLOCATION_TABLE = "external_creative_cpu_allocations"
+CREATIVE_CPU_TABLES = frozenset({
+    "external_creative_cpu_pools",
+    "external_creative_cpu_resources",
+    CREATIVE_CPU_ALLOCATION_TABLE,
+    "external_creative_cpu_completions",
+})
+CREATIVE_CPU_RESTORE_ERROR = "CREATIVE_CPU_RESTORE_INTERRUPTED"
+_PROJECT_CREATIVE_CPU: ContextVar[bool] = ContextVar("project_creative_cpu", default=False)
+# 20261118_0040 joins the 1.2.4 production line (0032a) with the RC chain (0033..0039). A database
+# at or after the merge, or one still carrying 0032a as a separate head, holds the CPU tables; a
+# database that only followed the RC chain to 0033..0039 does not.
+CREATIVE_CPU_MERGE_SCHEMA = "20261118_0040"
+
+
+def _cpu_branch_applied(revision: str | None) -> bool:
+    return revision == CREATIVE_CPU_SCHEMA or (
+        isinstance(revision, str) and revision >= CREATIVE_CPU_MERGE_SCHEMA
+    )
+
+
+def _inner_schema(revision: str | None) -> str | None:
+    """Match the non-CPU schema after the outer layer validates the CPU backport."""
+
+    if revision == CREATIVE_CPU_SCHEMA:
+        return "20260909_0032"
+    if isinstance(revision, str) and revision >= CREATIVE_CPU_MERGE_SCHEMA:
+        return BENCHMARK_RUN_SCHEMA
+    return revision
 
 # Column names carrying secret material never enter a fingerprint, even as a hash.
 SENSITIVE_COLUMN_TOKENS = (
@@ -102,6 +141,7 @@ FINGERPRINT_GROUPS: dict[str, tuple[str, ...]] = {
     "external_creative": tuple(sorted(CREATIVE_TABLES)),
     "selected_comparisons": tuple(sorted(SELECTED_COMPARISON_TABLES)),
     "model_updates": tuple(sorted(MODEL_UPDATE_TABLES)),
+    "external_creative_cpu": tuple(sorted(CREATIVE_CPU_TABLES)),
     "platform_secrets": tuple(sorted(SECRET_TABLES)),
     "managed_identities": tuple(sorted(MANAGED_IDENTITY_TABLES)),
     "configuration": ("configuration_state", "configuration_revisions"),
@@ -329,7 +369,7 @@ def _fingerprint_table_contract(
                 not isinstance(row_count, int)
                 or isinstance(row_count, bool)
                 or row_count < 0
-                or row_count > MAX_ROWS_PER_TABLE
+                or row_count > _MAX_POSTGRES_COUNT
                 or not isinstance(table_digest, str)
                 or len(table_digest) != 64
                 or any(character not in "0123456789abcdef" for character in table_digest)
@@ -753,7 +793,7 @@ def _valid_table_digest_entry(entry: Any) -> bool:
         entry.get("status") == "COMPLETE"
         and isinstance(row_count, int)
         and not isinstance(row_count, bool)
-        and 0 <= row_count <= MAX_ROWS_PER_TABLE
+        and 0 <= row_count <= _MAX_POSTGRES_COUNT
         and isinstance(digest, str)
         and len(digest) == 64
         and all(character in "0123456789abcdef" for character in digest)
@@ -915,9 +955,218 @@ def _lab_execution_fingerprint_present(fingerprint: dict[str, Any]) -> bool:
     )
 
 
+_EMPTY_TABLE_DIGEST = hashlib.sha256(b"").hexdigest()
+
+
+def _without_creative_cpu(fingerprint: dict[str, Any]) -> dict[str, Any]:
+    # Preserve absent keys: genuine m15.1 fingerprints carry no physical-table inventory.
+    result = dict(fingerprint)
+    if isinstance(fingerprint.get("tables"), dict):
+        result["tables"] = {
+            name: entry for name, entry in fingerprint["tables"].items()
+            if name not in CREATIVE_CPU_TABLES
+        }
+    if isinstance(fingerprint.get("physical_tables"), list):
+        result["physical_tables"] = [
+            name for name in fingerprint["physical_tables"] if name not in CREATIVE_CPU_TABLES
+        ]
+    return result
+
+
+def _empty_creative_cpu(fingerprint: dict[str, Any]) -> bool:
+    empty = {"row_count": 0, "digest": _EMPTY_TABLE_DIGEST, "status": "COMPLETE",
+             "redacted_columns": []}
+    tables = fingerprint.get("tables", {})
+    return all(
+        tables.get(name) == (
+            {**empty, "restore_projection": empty} if name == CREATIVE_CPU_ALLOCATION_TABLE
+            else empty
+        )
+        for name in CREATIVE_CPU_TABLES
+    )
+
+
+def _creative_cpu_complete(fingerprint: dict[str, Any]) -> bool:
+    tables = fingerprint.get("tables", {})
+    return all(
+        isinstance(tables.get(name), dict) and tables[name].get("status") == "COMPLETE"
+        for name in CREATIVE_CPU_TABLES
+    )
+
+
+def _creative_cpu_recovery_matches(source: dict[str, Any], restored: dict[str, Any]) -> bool:
+    """Pools, resources and completions are exact; allocations equal the restore projection."""
+
+    for name in CREATIVE_CPU_TABLES:
+        before = source.get("tables", {}).get(name)
+        after = restored.get("tables", {}).get(name)
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return False
+        if name != CREATIVE_CPU_ALLOCATION_TABLE:
+            if before != after:
+                return False
+            continue
+        projection = before.get("restore_projection")
+        actual = {key: value for key, value in after.items() if key != "restore_projection"}
+        if (
+            not isinstance(projection, dict)
+            or projection != actual
+            # After reconciliation nothing is queued or granted, so the restored table is its
+            # own projection. Anything else means reconciliation did not run or was bypassed.
+            or after.get("restore_projection") != actual
+            or any(projection.get(key) != before.get(key)
+                   for key in ("row_count", "status", "redacted_columns"))
+        ):
+            return False
+    return True
+
+
+def _pre_creative_cpu_compatibility(
+    source: dict[str, Any], restored: dict[str, Any], *, source_schema_revision: str | None,
+) -> FingerprintCompatibility:
+    token = _PROJECT_CREATIVE_CPU.set(True)
+    try:
+        return fingerprint_compatibility(
+            source, restored, source_schema_revision=source_schema_revision
+        )
+    finally:
+        _PROJECT_CREATIVE_CPU.reset(token)
+
+
+def _pre_creative_cpu_audit(
+    source: dict[str, Any], restored: dict[str, Any], contract: FingerprintCompatibility,
+) -> bool:
+    token = _PROJECT_CREATIVE_CPU.set(True)
+    try:
+        return audit_fingerprint_differences_are_compatible(source, restored, contract)
+    finally:
+        _PROJECT_CREATIVE_CPU.reset(token)
+
+
+def _creative_cpu_compatibility(
+    source: dict[str, Any], restored: dict[str, Any], *, source_schema_revision: str | None,
+) -> FingerprintCompatibility:
+    source_has = bool(CREATIVE_CPU_TABLES & set(source.get("tables", {})))
+    restored_has = bool(CREATIVE_CPU_TABLES & set(restored.get("tables", {})))
+    if _cpu_branch_applied(source_schema_revision):
+        # The CPU group must be complete on both sides. The rest of the table set belongs to the
+        # source schema (a 0032a backup predates the RC tables), which the inner layers judge.
+        valid = _creative_cpu_complete(source) and _creative_cpu_complete(restored)
+        # The exact restore projection of allocations is enforced by the audit-difference gate
+        # (``_creative_cpu_audit_compatible``), which READY also requires.
+        if not valid:
+            return FingerprintCompatibility(
+                False, "INCOMPATIBLE", False,
+                "CPU creative state at schema 0032a or later requires a complete authoritative table proof",
+            )
+        base = _pre_creative_cpu_compatibility(
+            _without_creative_cpu(source), _without_creative_cpu(restored),
+            source_schema_revision=_inner_schema(source_schema_revision),
+        )
+        return FingerprintCompatibility(
+            base.compatible,
+            f"CREATIVE_CPU_STRICT|{base.mode}" if base.compatible else "INCOMPATIBLE",
+            base.allow_audit_checkpoint_introduction, base.reason,
+        )
+    if source_has:
+        if not _empty_creative_cpu(source) or (restored_has and not _empty_creative_cpu(restored)):
+            return FingerprintCompatibility(
+                False, "INCOMPATIBLE", False, "CPU creative state cannot exist before schema 0032a"
+            )
+        return _pre_creative_cpu_compatibility(
+            _without_creative_cpu(source), _without_creative_cpu(restored),
+            source_schema_revision=_inner_schema(source_schema_revision),
+        )
+    if restored_has:
+        if not _creative_cpu_complete(restored) or not _empty_creative_cpu(restored):
+            return FingerprintCompatibility(
+                False, "INCOMPATIBLE", False,
+                "schema-0032a upgrade may introduce only empty CPU creative state",
+            )
+        base = _pre_creative_cpu_compatibility(
+            _without_creative_cpu(source), _without_creative_cpu(restored),
+            source_schema_revision=_inner_schema(source_schema_revision),
+        )
+        return FingerprintCompatibility(
+            base.compatible,
+            f"CREATIVE_CPU_UPGRADE|{base.mode}" if base.compatible else "INCOMPATIBLE",
+            base.allow_audit_checkpoint_introduction, base.reason,
+        )
+    # Neither side records CPU state. A pre-0032a fingerprint never lists the CPU tables, so
+    # remove them from the physical-table inventory as well before the live layers compare.
+    return _pre_creative_cpu_compatibility(
+        _without_creative_cpu(source), _without_creative_cpu(restored),
+        source_schema_revision=_inner_schema(source_schema_revision),
+    )
+
+
+def _creative_cpu_audit_compatible(
+    source: dict[str, Any], restored: dict[str, Any], contract: FingerprintCompatibility,
+) -> bool:
+    source_has = bool(CREATIVE_CPU_TABLES & set(source.get("tables", {})))
+    restored_has = bool(CREATIVE_CPU_TABLES & set(restored.get("tables", {})))
+    if contract.mode.startswith("CREATIVE_CPU_STRICT|"):
+        # The contract does not carry its schema; re-derive it for both CPU-bearing heads.
+        verified = [
+            fingerprint_compatibility(source, restored, source_schema_revision=revision)
+            for revision in (CREATIVE_CPU_SCHEMA, CREATIVE_CPU_MERGE_SCHEMA)
+        ]
+        return (
+            any(item.compatible and item.mode == contract.mode for item in verified)
+            and _creative_cpu_recovery_matches(source, restored)
+            and _pre_creative_cpu_audit(
+                _without_creative_cpu(source), _without_creative_cpu(restored),
+                FingerprintCompatibility(
+                    True, contract.mode.removeprefix("CREATIVE_CPU_STRICT|"),
+                    contract.allow_audit_checkpoint_introduction, contract.reason,
+                ),
+            )
+        )
+    if contract.mode.startswith("CREATIVE_CPU_UPGRADE|"):
+        return (
+            not source_has
+            and _creative_cpu_complete(restored)
+            and _empty_creative_cpu(restored)
+            and _pre_creative_cpu_audit(
+                _without_creative_cpu(source), _without_creative_cpu(restored),
+                FingerprintCompatibility(
+                    True, contract.mode.removeprefix("CREATIVE_CPU_UPGRADE|"),
+                    contract.allow_audit_checkpoint_introduction, contract.reason,
+                ),
+            )
+        )
+    if source_has:
+        if not _empty_creative_cpu(source) or (restored_has and not _empty_creative_cpu(restored)):
+            return False
+        return _pre_creative_cpu_audit(
+            _without_creative_cpu(source), _without_creative_cpu(restored), contract
+        )
+    if restored_has:
+        return False
+    return _pre_creative_cpu_audit(
+        _without_creative_cpu(source), _without_creative_cpu(restored), contract
+    )
+
+
 def fingerprint_compatibility(
     source: dict[str, Any], restored: dict[str, Any], *, source_schema_revision: str | None,
 ) -> FingerprintCompatibility:
+    if not _PROJECT_CREATIVE_CPU.get():
+        for origin, fingerprint in (("source", source), ("restored", restored)):
+            tables = fingerprint.get("tables")
+            if isinstance(tables, dict):
+                truncated = sorted(
+                    name for name in classified_tables()
+                    if isinstance(tables.get(name), dict) and tables[name].get("status") == "BOUNDED"
+                )
+                if truncated:
+                    return FingerprintCompatibility(
+                        False, "INCOMPATIBLE", False,
+                        f"{origin} fingerprint has partial row coverage for {', '.join(truncated)}",
+                    )
+        return _creative_cpu_compatibility(
+            source, restored, source_schema_revision=source_schema_revision
+        )
     schema = source_schema_revision
     source_names = set(source.get("tables", {}))
     restored_names = set(restored.get("tables", {}))
@@ -1270,6 +1519,8 @@ def audit_fingerprint_differences_are_compatible(
 ) -> bool:
     if not contract.compatible:
         return False
+    if not _PROJECT_CREATIVE_CPU.get():
+        return _creative_cpu_audit_compatible(source, restored, contract)
     if contract.mode.startswith("BENCHMARK_RUNS_STRICT|"):
         base_mode = contract.mode.removeprefix("BENCHMARK_RUNS_STRICT|")
         verified = fingerprint_compatibility(
@@ -2000,7 +2251,9 @@ def _audit_fingerprint_differences_are_compatible(
 
 
 def classified_tables() -> frozenset[str]:
-    return frozenset(name for tables in FINGERPRINT_GROUPS.values() for name in tables)
+    tables = frozenset(name for names in FINGERPRINT_GROUPS.values() for name in names)
+    # Inner (pre-0032a) compatibility layers compare fingerprints with the CPU tables removed.
+    return tables - CREATIVE_CPU_TABLES if _PROJECT_CREATIVE_CPU.get() else tables
 
 
 def _pre_lab_execution_tables() -> frozenset[str]:
@@ -2058,10 +2311,69 @@ def _canonical_row(values: Any) -> bytes:
     return b"r" + len(payload).to_bytes(8, byteorder="big") + payload
 
 
+def _creative_cpu_restore_row(names: list[str], values: list[Any]) -> list[Any]:
+    """Mirror ``RecoveryService._reconcile_creative_cpu_allocations`` for one row exactly."""
+
+    if values[names.index("state")] not in {"queued", "granted"}:
+        return values
+    projected = list(values)
+    projected[names.index("state")] = "uncertain"
+    projected[names.index("decision_code")] = CREATIVE_CPU_RESTORE_ERROR
+    uncertain_index = names.index("uncertain_at")
+    projected[uncertain_index] = (
+        projected[uncertain_index]
+        or projected[names.index("acquired_at")]
+        or projected[names.index("created_at")]
+    )
+    projected[names.index("expires_at")] = None
+    return projected
+
+
+class _SortedRowHashes:
+    """Preserve the canonical byte ordering without retaining a table in RAM."""
+
+    def __init__(self, resources: ExitStack) -> None:
+        self.resources = resources
+        self.pending: list[bytes] = []
+        self.storage: sqlite3.Connection | None = None
+        self.count = 0
+
+    def append(self, digest: bytes) -> None:
+        self.pending.append(digest)
+        self.count += 1
+        if len(self.pending) == _ROW_HASH_BATCH_SIZE:
+            if self.storage is None:
+                # The empty filename creates a private, auto-deleted temporary database.
+                # Only fixed-size row hashes enter it, including duplicate row hashes.
+                self.storage = sqlite3.connect("")
+                self.resources.callback(self.storage.close)
+                self.storage.execute("PRAGMA temp_store = FILE")
+                self.storage.execute("CREATE TABLE hashes (digest BLOB NOT NULL)")
+            self._flush(self.storage)
+
+    def _flush(self, storage: sqlite3.Connection) -> None:
+        storage.executemany("INSERT INTO hashes VALUES (?)", ((item,) for item in self.pending))
+        self.pending.clear()
+
+    def hexdigest(self) -> str:
+        ordered: Iterable[bytes]
+        if self.storage is None:
+            ordered = sorted(self.pending)
+        else:
+            self._flush(self.storage)
+            ordered = (row[0] for row in self.storage.execute("SELECT digest FROM hashes ORDER BY digest"))
+        aggregate = hashlib.sha256()
+        for item in ordered:
+            aggregate.update(len(item).to_bytes(4, byteorder="big"))
+            aggregate.update(item)
+        return aggregate.hexdigest()
+
+
 def _table_digest(connection: Connection, table: Table, *, exclude: frozenset[str] = frozenset(),
                   include_comparison_projection: bool = False, include_creative_projection: bool = False,
                   include_watch_controls: bool = False, include_serving_generation: bool = False,
-                  include_alert_notification_projection: bool = False) -> dict[str, Any]:
+                  include_alert_notification_projection: bool = False,
+                  transform: Callable[[list[str], list[Any]], list[Any]] | None = None) -> dict[str, Any]:
     columns = [
         column
         for column in sorted(table.columns, key=lambda item: item.name)
@@ -2076,71 +2388,58 @@ def _table_digest(connection: Connection, table: Table, *, exclude: frozenset[st
             "status": "FULLY_REDACTED",
             "redacted_columns": redacted,
         }
-    statement = select(*columns).select_from(table)
-    hashes: list[bytes] = []
-    projected_hashes: list[bytes] = []
+    statement = select(*columns).select_from(table).execution_options(yield_per=2_000)
     names = [column.name for column in columns]
-    truncated = False
-    for row in connection.execute(statement).yield_per(2_000):
-        if len(hashes) >= MAX_ROWS_PER_TABLE:
-            truncated = True
-            break
-        values = list(row)
-        hashes.append(hashlib.sha256(_canonical_row(values)).digest())
-        if include_comparison_projection:
-            status_index = names.index("status")
-            if values[status_index] in SELECTED_COMPARISON_ACTIVE_STATUSES:
-                values[status_index] = "interrupted"
-                values[names.index("version")] += 1
-                values[names.index("error_code")] = SELECTED_COMPARISON_RESTORE_ERROR
-            projected_hashes.append(hashlib.sha256(_canonical_row(values)).digest())
-        elif include_creative_projection:
-            if values[names.index("state")] in {"queued", "granted"}:
-                values[names.index("state")] = "uncertain"
-                values[names.index("decision_code")] = CREATIVE_RESTORE_ERROR
-            projected_hashes.append(hashlib.sha256(_canonical_row(values)).digest())
-        elif include_serving_generation:
-            projected_values = dict(zip(names, values, strict=True))
-            projected_values["serving_generation"] = 0
-            projected_hashes.append(hashlib.sha256(_canonical_row(
-                [projected_values[name] for name in sorted(projected_values)])).digest())
-        elif include_alert_notification_projection:
-            projected_values = dict(zip(names, values, strict=True))
-            if projected_values.get("status") in ALERT_NOTIFICATION_RESTORABLE_STATES:
-                projected_values["status"] = "HELD_FOR_REVIEW"
-                projected_values["next_attempt_at"] = None
-                projected_values["lease_expires_at"] = None
-            projected_hashes.append(hashlib.sha256(_canonical_row(
-                [projected_values[name] for name in names])).digest())
-        elif include_watch_controls:
-            projected_values = {name: value for name, value in zip(names, values, strict=True)
-                                if name not in MODEL_UPDATE_TRANSIENT_COLUMNS}
-            projected_values.update(enabled=True, version=1)
-            projected_hashes.append(hashlib.sha256(_canonical_row(
-                [projected_values[name] for name in sorted(projected_values)])).digest())
-    hashes.sort()
-    aggregate = hashlib.sha256()
-    for item in hashes:
-        aggregate.update(len(item).to_bytes(4, byteorder="big"))
-        aggregate.update(item)
-    entry = {
-        "row_count": len(hashes),
-        "digest": aggregate.hexdigest(),
-        "status": "BOUNDED" if truncated else "COMPLETE",
-        "redacted_columns": redacted,
-    }
-    if (include_comparison_projection or include_creative_projection or include_watch_controls
-            or include_serving_generation or include_alert_notification_projection):
-        projected_hashes.sort()
-        projected = hashlib.sha256()
-        for item in projected_hashes:
-            projected.update(len(item).to_bytes(4, byteorder="big"))
-            projected.update(item)
-        projection_key = ("restore_projection" if include_alert_notification_projection else
-                          "serving_generation_projection" if include_serving_generation else
-                          "hub_controls_projection" if include_watch_controls else "restore_projection")
-        entry[projection_key] = {**entry, "digest": projected.hexdigest()}
-    return entry
+    with ExitStack() as resources:
+        hashes = _SortedRowHashes(resources)
+        projected_hashes = _SortedRowHashes(resources)
+        for row in connection.execute(statement).yield_per(2_000):
+            values = list(row) if transform is None else transform(names, list(row))
+            hashes.append(hashlib.sha256(_canonical_row(values)).digest())
+            if include_comparison_projection:
+                status_index = names.index("status")
+                if values[status_index] in SELECTED_COMPARISON_ACTIVE_STATUSES:
+                    values[status_index] = "interrupted"
+                    values[names.index("version")] += 1
+                    values[names.index("error_code")] = SELECTED_COMPARISON_RESTORE_ERROR
+                projected_hashes.append(hashlib.sha256(_canonical_row(values)).digest())
+            elif include_creative_projection:
+                if values[names.index("state")] in {"queued", "granted"}:
+                    values[names.index("state")] = "uncertain"
+                    values[names.index("decision_code")] = CREATIVE_RESTORE_ERROR
+                projected_hashes.append(hashlib.sha256(_canonical_row(values)).digest())
+            elif include_serving_generation:
+                projected_values = dict(zip(names, values, strict=True))
+                projected_values["serving_generation"] = 0
+                projected_hashes.append(hashlib.sha256(_canonical_row(
+                    [projected_values[name] for name in sorted(projected_values)])).digest())
+            elif include_alert_notification_projection:
+                projected_values = dict(zip(names, values, strict=True))
+                if projected_values.get("status") in ALERT_NOTIFICATION_RESTORABLE_STATES:
+                    projected_values["status"] = "HELD_FOR_REVIEW"
+                    projected_values["next_attempt_at"] = None
+                    projected_values["lease_expires_at"] = None
+                projected_hashes.append(hashlib.sha256(_canonical_row(
+                    [projected_values[name] for name in names])).digest())
+            elif include_watch_controls:
+                projected_values = {name: value for name, value in zip(names, values, strict=True)
+                                    if name not in MODEL_UPDATE_TRANSIENT_COLUMNS}
+                projected_values.update(enabled=True, version=1)
+                projected_hashes.append(hashlib.sha256(_canonical_row(
+                    [projected_values[name] for name in sorted(projected_values)])).digest())
+        entry = {
+            "row_count": hashes.count,
+            "digest": hashes.hexdigest(),
+            "status": "COMPLETE",
+            "redacted_columns": redacted,
+        }
+        if (include_comparison_projection or include_creative_projection or include_watch_controls
+                or include_serving_generation or include_alert_notification_projection):
+            projection_key = ("restore_projection" if include_alert_notification_projection else
+                              "serving_generation_projection" if include_serving_generation else
+                              "hub_controls_projection" if include_watch_controls else "restore_projection")
+            entry[projection_key] = {**entry, "digest": projected_hashes.hexdigest()}
+        return entry
 
 
 def _actual_table(connection: Connection, name: str) -> Table:
@@ -2159,8 +2458,13 @@ def semantic_fingerprint(connection: Connection) -> dict[str, Any]:
         if "benchmark_runs" in inspector_tables
         else set()
     )
+    applied_versions: list[str] = []
     if "alembic_version" in inspector_tables:
-        schema = connection.scalar(text("SELECT version_num FROM alembic_version"))
+        # Between 0032a and the 0040 merge a database records two heads; the RC one orders gates.
+        applied_versions = [
+            str(value) for value in connection.scalars(text("SELECT version_num FROM alembic_version"))
+        ]
+        schema = max(applied_versions) if applied_versions else None
     else:
         # Metadata-created databases can already carry the current benchmark shape without an
         # Alembic marker. Infer that shape from physical columns so operator state cannot be
@@ -2194,6 +2498,10 @@ def semantic_fingerprint(connection: Connection) -> dict[str, Any]:
             names = tuple(name for name in names if name not in CREATIVE_TABLES - {CREATIVE_ALLOCATION_TABLE})
         if isinstance(schema, str) and schema < SELECTED_COMPARISON_SCHEMA:
             names = tuple(name for name in names if name not in SELECTED_COMPARISON_TABLES)
+        if isinstance(schema, str) and not (
+            CREATIVE_CPU_SCHEMA in applied_versions or _cpu_branch_applied(schema)
+        ):
+            names = tuple(name for name in names if name not in CREATIVE_CPU_TABLES)
         if isinstance(schema, str) and schema < MODEL_UPDATE_SCHEMA:
             names = tuple(name for name in names if name not in MODEL_UPDATE_TABLES)
         if isinstance(schema, str) and schema < SECRET_SCHEMA:
@@ -2324,6 +2632,10 @@ def semantic_fingerprint(connection: Connection) -> dict[str, Any]:
                 and "lab_execution_run_id" in table.c
             ):
                 entry["lab_execution_schema_observed"] = True
+            if name == CREATIVE_CPU_ALLOCATION_TABLE:
+                entry["restore_projection"] = _table_digest(
+                    connection, table, transform=_creative_cpu_restore_row
+                )
             tables[name] = entry
             group_rows += int(entry["row_count"] or 0)
             group_hash.update(

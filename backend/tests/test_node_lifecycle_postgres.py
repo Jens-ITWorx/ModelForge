@@ -31,6 +31,25 @@ from modelforge_api.settings import Settings
 from tests.test_managed_identities_postgres import IdentityDatabase
 
 
+def test_agent_node_lock_allows_gateway_foreign_key_checks(
+    identity_database: IdentityDatabase,
+) -> None:
+    importlib.import_module("alembic.command").upgrade(identity_database.migration(), "head")
+    engine = identity_database.runtime
+    with Session(engine) as agent:
+        node = ComputeNode(key="postgres-node-key-share", hostname="key-share-node")
+        agent.add(node)
+        agent.commit()
+        node_id = node.id
+        assert NodeAgentService(agent, Settings(_env_file=None)).repository.node_for_update(node_id)
+        with Session(engine) as gateway:
+            gateway.connection().exec_driver_sql("SET LOCAL lock_timeout = '500ms'")
+            key_share = select(ComputeNode.id).where(ComputeNode.id == node_id).with_for_update(
+                read=True, key_share=True,
+            )
+            assert gateway.scalar(key_share) == node_id
+
+
 def test_agent_request_waits_for_disable_and_rechecks_locked_node(
     identity_database: IdentityDatabase,
 ) -> None:
@@ -112,7 +131,7 @@ def test_agent_request_waits_for_disable_and_rechecks_locked_node(
             if (
                 threading.current_thread().name.startswith("agent-request")
                 and "compute_nodes" in normalized
-                and "for update" in normalized
+                and "for no key update" in normalized
             ):
                 agent_lock_attempted.set()
 

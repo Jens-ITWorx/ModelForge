@@ -22,9 +22,39 @@ commits are not listed unless they change what an operator sees or does.
 - Selected comparisons now retain immutable embedding-space dimensions and exact gateway-bound
   current/candidate evidence; approved route replacement and rollback are fenced by generation
   and CAS checks.
+### Merged from the 1.2.4 production line (`work/appops-assistant-live`)
+
+#### Product workflow
+
+- Added `assistant.ops@1` for bounded local text advice through project credentials, approved
+  deployments, GPU leases and typed workers. Existing `assistant.general@1` remains unchanged.
+- Added verified local Ollama artifact import and a private read-only dedicated runtime overlay;
+  production approval requires exact runtime probe and three-case LLM evaluation evidence.
+- Operations assistant connectivity checks now report selected deployment readiness and provenance.
+- Added `creative.cpu.resource@1`: approved external audio processes reserve CPU millicores and RAM
+  from an operator-approved pool on one node, with heartbeats, uncertainty, release, completion
+  evidence and lookup by idempotency key. It never reserves or reads GPU capacity. Schema
+  `20260909_0032a` adds four tables; restore marks queued or granted CPU reservations uncertain.
 
 ### Fixed
 
+- Registry revision, artifact and derived-artifact lists are paginated in the database instead of
+  loading every row and slicing the page in memory. The response shape is unchanged.
+- The node-agent enrollment rate limiter bounds the per-peer state it keeps, so a flood of distinct
+  source addresses cannot grow it without limit.
+- The audit DML guard caches its SQL classification; it no longer tokenizes every query twice, which
+  was a large share of idle API CPU.
+- Managed validation no longer runs pull requests from forks on the self-hosted runners.
+- External creative allocations for elastic runtimes (ComfyUI, `configured-comfyui`) reserve the
+  approved configured profile again; their measured peak is kept as telemetry instead of raising the
+  reservation above what the GPU can ever offer (ADR 0063,
+  `MODELFORGE_EXTERNAL_CREATIVE_ELASTIC_PROVIDERS`).
+- A drain whose unload failed while the runtime was briefly unreachable no longer keeps its measured
+  VRAM reserved indefinitely: reconciliation re-enqueues the unload after 60 seconds until the worker
+  confirms the runtime released it, and an Ollama alias that is already gone is not touched again.
+- Ollama/GGUF static VRAM checks now retain a verified weight-file lower bound and require local
+  measurement of unknown runtime overhead; completion and production approval enforce exact GPU
+  samples, full GPU residency, actual capacity and measured reclaim evidence.
 - The v1.2.1 upgrade path now detects when `modelforge` is PostgreSQL's protected bootstrap
   superuser (OID 10) before mutating any role or privilege. Such installations are routed to a
   documented fresh-cluster logical-restore path; direct system-catalog edits remain unsupported.

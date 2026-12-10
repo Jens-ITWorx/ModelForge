@@ -8,6 +8,8 @@ from pathlib import Path
 from queue import Empty
 from typing import Any, Literal
 
+import httpx
+
 from modelforge_runtime_worker.contracts import (
     AgentRuntimeProbeComplete,
     AgentRuntimeProbeFailure,
@@ -15,6 +17,8 @@ from modelforge_runtime_worker.contracts import (
     AgentRuntimeProbeProgress,
     AgentServingJobLease,
 )
+from modelforge_runtime_worker.default_model import ExternalDemand, OllamaDefaultModel
+from modelforge_runtime_worker.ollama_inventory import OllamaInventory
 from modelforge_runtime_worker.probe import (
     ProbeFailure,
     child_entry,
@@ -46,10 +50,45 @@ class RuntimeWorker:
             settings.request_timeout_seconds,
             settings.tls_verify,
         )
+        self.default_model = OllamaDefaultModel(
+            settings.ollama_default_model,
+            num_ctx=settings.ollama_default_num_ctx,
+            check_seconds=settings.ollama_default_check_seconds,
+            yield_free_bytes=settings.ollama_default_yield_free_bytes,
+            restore_headroom_bytes=settings.ollama_default_restore_headroom_bytes,
+            restore_stable_checks=settings.ollama_default_restore_stable_checks,
+            yield_host_available_bytes=settings.ollama_default_yield_host_available_bytes,
+            restore_host_available_bytes=settings.ollama_default_restore_host_available_bytes,
+            host_yield_hold_seconds=settings.ollama_default_host_yield_hold_seconds,
+            external_demand=self._external_demand,
+        )
+        self.ollama_inventory = OllamaInventory(settings.ollama_inventory_seconds)
         self.serving = ServingEngine(
             settings.artifact_root,
             settings.reclaim_tolerance_bytes,
+            before_ollama_load=self._make_room_for_ollama,
         )
+
+    def _external_demand(self) -> ExternalDemand:
+        # Also covers a control plane that does not serve the route yet, during a rolling update.
+        if not hasattr(self.transport, "external_creative_demand"):
+            return ExternalDemand()
+        try:
+            value = self.transport.external_creative_demand(self.credential())
+            return ExternalDemand(queued=int(value["queued"]), granted=int(value["granted"]))
+        except (httpx.HTTPError, RuntimeError, OSError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("external creative demand is unavailable: %s", type(exc).__name__)
+            return ExternalDemand()
+
+    def _make_room_for_ollama(self, runtime_profile: dict[str, Any]) -> None:
+        if not self.default_model.enabled:
+            return
+        alias = str(runtime_profile.get("launch_parameters", {}).get("ollama_model", ""))
+        try:
+            required = self.default_model.required_bytes(alias)
+        except ProbeFailure:
+            required = 0
+        self.default_model.make_room(required)
 
     def credential(self) -> str:
         value = self.settings.credential_file.read_text(encoding="utf-8").strip()
@@ -100,6 +139,8 @@ class RuntimeWorker:
         model_path = confined(configured_root, lease.artifact_relative_path)
         self._progress(lease, "preparing")
         verify_artifacts(model_path, lease.expected_manifest)
+        if lease.runtime_profile.get("adapter") == "ollama":
+            self._make_room_for_ollama(lease.runtime_profile)
         baseline = gpu_sample()
         context = multiprocessing.get_context("spawn")
         queue = context.Queue()
@@ -143,6 +184,18 @@ class RuntimeWorker:
                 result = dict(message["value"])
             elif message["type"] == "failure":
                 failure = ProbeFailure(message["code"], message["message"])
+        if lease.runtime_profile.get("adapter") == "ollama" and (failure or not result):
+            from modelforge_runtime_worker.ollama_assistant import OllamaAssistantAdapter
+
+            cleanup = OllamaAssistantAdapter()
+            cleanup.inspect_support(lease.model_dump(mode="json"))
+            cleanup.prepare()
+            try:
+                cleanup.cleanup_failed_probe(lease.runtime_profile)
+            except ProbeFailure as exc:
+                raise ProbeFailure(
+                    "RESIDENCY_UNCERTAIN", "failed probe could not prove its Ollama model unloaded"
+                ) from exc
         after, reclaimed = self._after_unload(baseline)
         if failure:
             raise failure
@@ -271,6 +324,9 @@ class RuntimeWorker:
                 return True
         lease = self.transport.next_probe(credential)
         if not lease:
+            # Idle: keep the host default Ollama model loaded, or let it yield (ADR 0062).
+            self.default_model.tick()
+            self.ollama_inventory.tick(self.transport, credential)
             return False
         try:
             self.execute(lease)

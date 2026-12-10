@@ -1,5 +1,6 @@
 export function sampleRequest(capability: string): string {
   const samples: Record<string, unknown> = {
+    "assistant.ops@1": { messages: [{ role: "user", content: "Geef veilig advies over deze operationele status." }], max_output_tokens: 256, temperature: 0 },
     "rag.embedding@1": { input: ["ModelForge integration check"] },
     "rag.reranking@1": { query: "local AI", documents: [{ id: "one", text: "Local AI infrastructure" }] },
     "document.ocr@1": { content_base64: "REPLACE_WITH_IMAGE_BASE64", media_type: "image/png", language_hint: "auto" },

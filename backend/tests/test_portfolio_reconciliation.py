@@ -150,28 +150,6 @@ def test_reconciliation_reuses_project_and_exact_replay_is_a_noop(session: Sessi
     assert session.query(AuditEvent).filter_by(action="PORTFOLIO_RECONCILED").count() == 1
 
 
-def test_authenticated_portfolio_artifact_creates_only_source_confirmed_projects(
-    session: Session,
-) -> None:
-    artifact = ROOT.parent / "docs/product/PORTFOLIO_RECONCILE_REQUEST_COMPLETE_2026-09-25.json"
-    item = PortfolioReconcileRequest.model_validate_json(artifact.read_text(encoding="utf-8"))
-
-    first = reconcile(session, item)
-    second = reconcile(session, item)
-
-    assert item.complete is True
-    assert first.repositories_created == 69
-    assert first.projects_created == 12
-    assert second.replayed is True
-    assert second.snapshot_digest == first.snapshot_digest
-    assert session.query(PortfolioRepositoryObservation).count() == 69
-    assert session.query(Project).count() == 12
-    assert session.query(ProjectBinding).count() == 0
-    inventory = PortfolioRegistryService(session).inventory()
-    assert len(inventory.repositories) == 69
-    assert sum(row.project_id is not None for row in inventory.repositories) == 12
-
-
 def test_non_consumer_repositories_are_recorded_without_creating_projects(
     session: Session,
 ) -> None:

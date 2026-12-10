@@ -165,6 +165,10 @@ SETTING_DOCS: dict[str, SettingDoc] = {
     "scheduler_pressure_stable_seconds": _p("How long pressure must hold before the state changes."),
     "scheduler_eviction_cooldown_seconds": _p("Minimum interval between evictions on a node."),
     "scheduler_placement_history_limit": _p("Placement decisions retained for inspection."),
+    "external_creative_elastic_providers": _p(
+        "Comma-separated creative provider ids (ComfyUI) whose measured peaks stay telemetry; their "
+        "configured profile decides admission."
+    ),
     # ---------------------------------------------------------------- background work
     "registry_seed_on_startup": _p("Seed the candidate and project registries from manifests."),
     "serving_reconciliation_enabled": _p("Reconcile abandoned serving work in this process."),

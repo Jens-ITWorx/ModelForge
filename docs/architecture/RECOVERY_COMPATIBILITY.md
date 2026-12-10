@@ -52,8 +52,11 @@ Every fingerprint also records the exact physical table-name set, including curr
 whose rows are intentionally excluded. Dropping `host_telemetry_latest`, adding an attacker table,
 or omitting any authoritative table is therefore incompatible. Table digests and group/overall
 digests use typed, length-prefixed cells and rows; separators, nulls and different scalar types
-cannot alias. A table exceeding the 250,000-row cap is marked `BOUNDED`; that is useful diagnostic
-evidence but can never authorize READY because it is not a complete count-and-digest proof.
+cannot alias. PostgreSQL streams the result rows in batches. Large tables spill only fixed-size row
+hashes to private temporary storage for ordering. The digest covers every row, including duplicates,
+with the same framing as a small table. Provide writable temporary storage sized for the largest
+table and its sort. Historical `BOUNDED` entries identify a partial scan and block READY. A new,
+independently measured complete source fingerprint is required to qualify a large table.
 
 There is one explicit cross-version rule: a backup whose recorded Alembic revision is exactly
 `20260828_0022` and whose fingerprint is `m15.1` may be compared with a restored/migrated `m15.2`

@@ -34,6 +34,7 @@ from modelforge_api.api.routes import (
     configuration,
     evaluation,
     external_creative,
+    external_creative_cpu,
     hardware,
     health,
     identity,
@@ -265,6 +266,7 @@ app.include_router(runtime.router)
 app.include_router(lab.router)
 app.include_router(serving.router)
 app.include_router(external_creative.router)
+app.include_router(external_creative_cpu.router)
 app.include_router(evaluation.router)
 app.include_router(update_preflight.router)
 

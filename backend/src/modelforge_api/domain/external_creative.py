@@ -18,7 +18,12 @@ CreativeWorkload = Literal[
     "transcription",
     "audio_enhancement",
     "lip_sync",
+    "lora_training",
 ]
+# Workloads that declare the whole accelerator: while one is granted (or uncertain), native
+# serving must not admit any request on that accelerator, not even a "warm" model whose
+# residency record may be stale after an out-of-band unload.
+EXCLUSIVE_CREATIVE_WORKLOADS: frozenset[str] = frozenset({"lora_training"})
 CreativeAllocationState = Literal["granted", "queued", "blocked", "uncertain", "released"]
 CreativeRequiredAction = Literal["release_idle_comfy", "unload_configured_ollama"]
 
@@ -67,6 +72,11 @@ class ExternalAllocationResponse(BaseModel):
     heartbeat_interval_seconds: int = 30
     decision_evidence: dict[str, Any]
     queue_position: int | None = None
+
+
+class ExternalCreativeDemand(BaseModel):
+    queued: int = Field(ge=0)
+    granted: int = Field(ge=0)
 
 
 class ExternalAllocationAction(BaseModel):

@@ -124,7 +124,7 @@ class CapabilityEvaluationService:
             raise ServingError(422, "INVALID_METRICS", "aggregate metrics do not match the suite")
         expected_cases = {str(item["key"]) for item in suite.case_definitions}
         actual_cases = {item.case_key for item in request.cases}
-        if actual_cases != expected_cases:
+        if actual_cases != expected_cases or len(request.cases) != len(actual_cases):
             raise ServingError(422, "INVALID_CASE_SET", "run must contain every immutable suite case exactly once")
         evidence_payload = request.model_dump(mode="json")
         digest = _digest(evidence_payload)

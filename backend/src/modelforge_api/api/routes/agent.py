@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import deque
+from threading import Lock
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
@@ -43,6 +44,7 @@ from modelforge_api.domain.node_lifecycle import (
     NodeLifecyclePreviewRequest,
     NodeLifecycleResult,
 )
+from modelforge_api.domain.ollama_estate import AgentOllamaInventoryReport
 from modelforge_api.domain.runtime import (
     AgentRuntimeProbeComplete,
     AgentRuntimeProbeControl,
@@ -53,8 +55,14 @@ from modelforge_api.domain.runtime import (
 )
 from modelforge_api.persistence.models import ComputeNode, NodeCredential
 from modelforge_api.services.acquisition import AcquisitionService
+from modelforge_api.services.manifest_registry import ManifestRegistry, get_manifest_registry
 from modelforge_api.services.node_agent import NodeAgentService, NodeAuthenticationEvidence
 from modelforge_api.services.node_decommission import NodeDecommissionService
+from modelforge_api.services.ollama_estate import (
+    OllamaEstateService,
+    OllamaInventoryStore,
+    RedisOllamaInventoryStore,
+)
 from modelforge_api.services.runtime import RuntimeService
 from modelforge_api.services.secret_slots import SecretAwareHuggingFaceProvider
 from modelforge_api.settings import Settings, get_settings
@@ -67,19 +75,48 @@ class ActionResponse(BaseModel):
 
 
 class AttemptLimiter:
-    def __init__(self, limit: int = 10, window_seconds: int = 60) -> None:
+    def __init__(
+        self, limit: int = 10, window_seconds: int = 60, max_peers: int = 4096
+    ) -> None:
         self.limit = limit
         self.window_seconds = window_seconds
-        self.attempts: dict[str, deque[float]] = defaultdict(deque)
+        self.max_peers = max_peers
+        self._lock = Lock()
+        # Dict insertion order tracks each peer's most recent accepted attempt.
+        self.attempts: dict[str, deque[float]] = {}
 
     def check(self, key: str) -> None:
-        now = time.monotonic()
-        bucket = self.attempts[key]
-        while bucket and bucket[0] <= now - self.window_seconds:
-            bucket.popleft()
-        if len(bucket) >= self.limit:
-            raise HTTPException(status_code=429, detail="enrollment rate limit exceeded")
-        bucket.append(now)
+        with self._lock:
+            now = time.monotonic()
+            cutoff = now - self.window_seconds
+
+            # Accepted attempts move their peer to the end. Therefore fully expired peers
+            # can be removed from the front without scanning every active peer on each request.
+            while self.attempts:
+                oldest_key = next(iter(self.attempts))
+                oldest_bucket = self.attempts[oldest_key]
+                if oldest_bucket and oldest_bucket[-1] > cutoff:
+                    break
+                del self.attempts[oldest_key]
+
+            bucket = self.attempts.get(key)
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if bucket is not None and not bucket:
+                del self.attempts[key]
+                bucket = None
+            if bucket is not None and len(bucket) >= self.limit:
+                raise HTTPException(status_code=429, detail="enrollment rate limit exceeded")
+
+            if bucket is None:
+                if len(self.attempts) >= self.max_peers:
+                    raise HTTPException(status_code=429, detail="enrollment rate limit exceeded")
+                bucket = deque()
+            else:
+                # Keep insertion order aligned with accepted request times for expiry cleanup.
+                del self.attempts[key]
+            bucket.append(now)
+            self.attempts[key] = bucket
 
 
 enrollment_limiter = AttemptLimiter()
@@ -297,6 +334,28 @@ def publish_telemetry(
 ) -> ObservationAck:
     _credential, node = identity
     return service.publish_telemetry(node, request)
+
+
+def ollama_inventory_store() -> OllamaInventoryStore:
+    return RedisOllamaInventoryStore(get_settings().redis_url)
+
+
+def get_ollama_estate_service(
+    session: Annotated[Session, Depends(get_session)],
+    store: Annotated[OllamaInventoryStore, Depends(ollama_inventory_store)],
+    manifests: Annotated[ManifestRegistry, Depends(get_manifest_registry)],
+) -> OllamaEstateService:
+    return OllamaEstateService(session, store, manifests.shared_ollama())
+
+
+@router.put("/api/v1/agent/ollama-inventory", response_model=ObservationAck)
+def publish_ollama_inventory(
+    request: AgentOllamaInventoryReport,
+    estate: Annotated[OllamaEstateService, Depends(get_ollama_estate_service)],
+    identity: AgentIdentity,
+) -> ObservationAck:
+    _credential, node = identity
+    return ObservationAck(accepted=True, received_at=estate.record(node, request))
 
 
 @router.get(

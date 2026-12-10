@@ -161,7 +161,7 @@ async function renderUnlocked(credential = "admin-key"): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "Inloggen met API-key" }));
   fireEvent.change(await screen.findByLabelText("Operator API-key"), { target: { value: credential } });
   fireEvent.click(screen.getByRole("button", { name: "Aanmelden" }));
-  await waitFor(() => expect(screen.queryByRole("heading", { name: /Je projecten/ })).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Aanmelden" })).not.toBeInTheDocument());
 }
 
 function decommissionPreview(safe: boolean): NodeDecommissionPreview {
@@ -222,7 +222,7 @@ describe("project-first console shell", () => {
       return response({ status: "healthy", version: "1.2.3" });
     }));
     render(<App />);
-    expect(await screen.findByRole("heading", { name: /Je projecten/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Aanmelden" })).toBeInTheDocument();
     expect(requests).toHaveLength(2);
     expect(requests.every((url) => url.endsWith("/api/v1/version") || url.endsWith("/api/v1/health/live"))).toBe(true);
   });
@@ -230,14 +230,44 @@ describe("project-first console shell", () => {
   it("keeps build metadata out of the entry screen and makes the project path explorable", async () => {
     mockApi(hardware([]));
     render(<App />);
-    expect(await screen.findByRole("heading", { name: /Je projecten/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Aanmelden" })).toBeInTheDocument();
     expect(screen.queryByText("Buildstatus")).not.toBeInTheDocument();
     expect(screen.queryByText("Versie")).not.toBeInTheDocument();
     const models = screen.getByRole("button", { name: /Modellen/ });
     fireEvent.click(models);
     expect(models).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("02 · KEUZE")).toBeInTheDocument();
     expect(screen.getByText("Vergelijk een kandidaat met de stabiele, traceerbare identiteit.")).toBeInTheDocument();
+  });
+
+  it("reports a failed public health check while sign-in remains accessible", async () => {
+    mockApi(hardware([]));
+    vi.spyOn(api, "liveness").mockRejectedValue(new Error("offline"));
+    render(<App />);
+    expect(await screen.findByText("Control plane niet bereikbaar")).toHaveAttribute("role", "status");
+    expect(screen.getByLabelText("Wachtwoord")).toBeEnabled();
+  });
+
+  it("shows API failure without inventing empty inventory or an all-clear", async () => {
+    mockApi(hardware([]));
+    vi.spyOn(api, "projectWorkspace").mockRejectedValueOnce(new Error("bron onbereikbaar"));
+    await renderUnlocked();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Projectstatus niet beschikbaar");
+    expect(screen.queryByText("Geen openstaande acties")).not.toBeInTheDocument();
+    expect(screen.queryByText("Maak je eerste project")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Nog niet bevestigd")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Opnieuw proberen" }));
+    expect(await screen.findByRole("button", { name: /Eerste project instellen/ })).toBeInTheDocument();
+  });
+
+  it("shows the full registry total and reserves project creation for write roles", async () => {
+    mockApi(hardware([]), "viewer");
+    vi.spyOn(api, "models").mockResolvedValue({ items: [], total: 32, page: 1, page_size: 20, pages: 2 });
+    await renderUnlocked();
+    const summary = await screen.findByRole("region", { name: "Samenvatting" });
+    const modelMetric = within(summary).getByRole("button", { name: /Modellen/ });
+    expect(within(modelMetric).getByText("32")).toBeInTheDocument();
+    await screen.findByText("Er zijn nog geen projecten geregistreerd.");
+    expect(screen.queryByRole("button", { name: /Nieuw project|Eerste project instellen/ })).not.toBeInTheDocument();
   });
 
   it("offers password sign-in by default and never persists the password", async () => {
@@ -300,7 +330,7 @@ describe("project-first console shell", () => {
   it("locks and clears the memory-only operator session", async () => {
     mockApi(hardware([])); await renderUnlocked("operator-secret");
     fireEvent.click(await screen.findByRole("button", { name: /Vergrendelen/ }));
-    expect(await screen.findByRole("heading", { name: /Je projecten/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Aanmelden" })).toBeInTheDocument();
     expect(window.localStorage.getItem("operator-api-key")).toBeNull();
     expect(window.sessionStorage.getItem("operator-api-key")).toBeNull();
   });
@@ -395,10 +425,17 @@ describe("project-first console shell", () => {
   it("opens and closes the mobile navigation without losing the page", async () => {
     mockApi(hardware([])); await renderUnlocked();
     fireEvent.click(await screen.findByRole("button", { name: "Navigatie openen" }));
-    expect(document.querySelector(".sidebar")).toHaveClass("open");
+    const drawer = screen.getByRole("dialog", { name: "Hoofdnavigatie" });
+    const close = within(drawer).getByRole("button", { name: "Navigatie sluiten" });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    const lastRoute = within(drawer).getByRole("button", { name: /Geavanceerd/ });
+    expect(lastRoute).toHaveFocus();
+    fireEvent.keyDown(lastRoute, { key: "Tab" });
+    expect(close).toHaveFocus();
     expect(document.querySelector("#workspace-content")).toHaveAttribute("inert");
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.querySelector(".sidebar")).not.toHaveClass("open");
+    expect(screen.getByRole("button", { name: "Navigatie openen" })).toHaveFocus();
     expect(document.querySelector("#workspace-content")).not.toHaveAttribute("inert");
   });
 });

@@ -17,15 +17,16 @@ import json
 import os
 import shutil
 import socket
-import subprocess  # noqa: S404 - fixed argv, never a shell
+import subprocess
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from modelforge_api.domain.release import (  # noqa: E402
+from modelforge_api.domain.release import (
     MINIMUM_POSTGRES_MAJOR,
     PRODUCT_NAME,
     PRODUCT_VERSION,
@@ -52,7 +53,7 @@ class Check:
     fatal: bool = True
 
 
-def run(*args: str) -> tuple[int, str]:
+def run(*args: str, timeout: int = 60) -> tuple[int, str]:
     try:
         completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
             list(args),
@@ -60,10 +61,12 @@ def run(*args: str) -> tuple[int, str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=60,
+            timeout=timeout,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout} seconds"
+    except OSError as error:
         return 1, f"{type(error).__name__}"
     return completed.returncode, (completed.stdout or completed.stderr or "").strip()
 
@@ -122,27 +125,32 @@ def check_gpu() -> list[Check]:
     return [Check("nvidia driver", True, output.replace("\n", "; "), fatal=False)]
 
 
-def check_ports() -> list[Check]:
+def check_ports(bindings: list[tuple[str, str, str]], *, required: bool) -> list[Check]:
     checks = []
-    for variable, default in PUBLISHED_PORTS.items():
-        port = int(os.environ.get(variable, default))
-        connection = socket.socket()
-        connection.settimeout(1)
-        try:
-            connection.connect(("127.0.0.1", port))
-            occupied = True
-        except OSError:
-            occupied = False
-        finally:
-            connection.close()
-        checks.append(
-            Check(
-                f"port {port}",
-                not occupied,
-                f"already in use; move it with {variable}" if occupied else "free",
-                fatal=False,
-            )
-        )
+    # Holding each bind until all ports have been checked also catches two services
+    # configured to use the same interface and port on an otherwise empty host.
+    with ExitStack() as stack:
+        for service, address, value in bindings:
+            name = f"{service} port"
+            try:
+                port = int(value)
+                if not 0 <= port <= 65535:
+                    raise ValueError
+            except ValueError:
+                checks.append(Check(name, False, "expected a port between 0 and 65535"))
+                continue
+            family = socket.AF_INET6 if ":" in address else socket.AF_INET
+            try:
+                probe = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                probe.bind((address, port))
+            except OSError:
+                checks.append(
+                    Check(name, False, f"{address}:{port} cannot be bound", fatal=required)
+                )
+            else:
+                checks.append(Check(name, True, f"{address}:{port} available"))
     return checks
 
 
@@ -178,28 +186,104 @@ def check_configuration(production: bool) -> list[Check]:
                 fatal=production,
             )
         )
+        if not production:
+            bindings = [
+                (key, "127.0.0.1", os.getenv(key) or str(port))
+                for key, port in PUBLISHED_PORTS.items()
+            ]
+            checks.extend(check_ports(bindings, required=False))
         return checks
     checks.append(Check(".env", True, "present"))
+    files = ["-f", str(ROOT / "docker-compose.yml")]
     if production:
-        from modelforge_api.services.startup_validation import (
-            StartupFailureCode,
-            validate_settings,
+        files += ["-f", str(ROOT / "docker-compose.production.yml")]
+    code, output = run(
+        "docker",
+        "compose",
+        "--env-file",
+        str(env_file),
+        *files,
+        "config",
+        "--format",
+        "json",
+        timeout=180,
+    )
+    if code:
+        # Compose diagnostics and rendered environment values can contain credentials.
+        checks.append(
+            Check(
+                "Compose configuration",
+                False,
+                (
+                    "render timed out; check Docker Compose responsiveness"
+                    if code == 124
+                    else "render failed; inspect the same Compose files with config --quiet"
+                ),
+            )
         )
-        from modelforge_api.settings import Settings
+        return checks
+    try:
+        services = json.loads(output)["services"]
+        bindings = [
+            (service, item.get("host_ip") or "", str(item["published"]))
+            for service, config in services.items()
+            for item in config.get("ports", [])
+            if item.get("protocol", "tcp") == "tcp" and "published" in item
+        ]
+        environment = services["api"]["environment"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        checks.append(Check("Compose configuration", False, "invalid Compose service projection"))
+        return checks
+    checks.extend(check_ports(bindings, required=production))
+    if production:
+        try:
+            from modelforge_api.services.startup_validation import validate_settings
+            from modelforge_api.settings import Settings
+            from pydantic import ValidationError
+        except ImportError:
+            checks.append(
+                Check(
+                    "Python dependencies",
+                    False,
+                    "install the API package from ./backend in a virtual environment",
+                )
+            )
+            return checks
 
-        settings = Settings(_env_file=str(env_file))  # type: ignore[call-arg]
-        report = validate_settings(settings)
+        class ProjectedSettings(Settings):
+            @classmethod
+            def settings_customise_sources(cls, settings_cls, init_settings, **sources):
+                return (init_settings,)
+
+        fields = {
+            key.removeprefix("MODELFORGE_").lower(): value
+            for key, value in environment.items()
+            if key.startswith("MODELFORGE_")
+        }
+        if fields.get("env") != "production":
+            checks.append(
+                Check("MODELFORGE_ENV", False, "production overlay must select production")
+            )
+            return checks
+        try:
+            settings = ProjectedSettings(_env_file=None, **fields)
+            report = validate_settings(settings, check_storage=False)
+        except ValidationError as error:
+            for issue in error.errors(include_input=False, include_context=False):
+                field = ".".join(map(str, issue["loc"])) or "production configuration"
+                checks.append(Check(field, False, "invalid configured value"))
+            return checks
+        except ValueError:
+            checks.append(
+                Check("production configuration", False, "invalid setting in API environment")
+            )
+            return checks
         # Storage roots are container paths. Validating them against the host is meaningless — the
         # host has no /data/artifacts and is not supposed to — so they are checked inside the
         # container at startup, which is the only place the answer means anything.
-        relevant = [
-            problem
-            for problem in report.problems
-            if problem.code is not StartupFailureCode.INVALID_STORAGE_ROOT
-        ]
-        for problem in relevant:
+        for problem in report.problems:
             checks.append(Check(problem.setting, False, f"{problem.code}: {problem.message}"))
-        if not relevant:
+        if not report.problems:
             checks.append(
                 Check(
                     "production configuration",
@@ -228,7 +312,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     checks += check_docker()
     checks += check_gpu()
-    checks += check_ports()
     checks += check_storage(Path(args.storage_path))
     checks += check_configuration(args.production)
     checks.append(

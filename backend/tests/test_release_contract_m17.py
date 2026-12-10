@@ -119,7 +119,7 @@ def test_a_malformed_version_is_refused(bad: str) -> None:
 
 
 def test_the_target_schema_revision_is_supported() -> None:
-    assert TARGET_SCHEMA_REVISION == "20260924_0039"
+    assert TARGET_SCHEMA_REVISION == "20261118_0040"
     assert TARGET_SCHEMA_REVISION in SUPPORTED_SCHEMA_REVISIONS
     assert schema_compatibility(TARGET_SCHEMA_REVISION) is Compatibility.COMPATIBLE
     assert "20260827_0021" in SUPPORTED_UPGRADE_SOURCE_SCHEMA_REVISIONS
@@ -145,6 +145,7 @@ def test_the_rc_schema_has_one_explicit_direct_upgrade_contract() -> None:
         "20260909_0030",
         "20260909_0031",
         "20260909_0032",
+        "20260909_0032a",
         "20260909_0033",
         "20260910_0034",
         "20260911_0035",
@@ -152,6 +153,7 @@ def test_the_rc_schema_has_one_explicit_direct_upgrade_contract() -> None:
         "20260923_0037",
         "20260924_0038",
         "20260924_0039",
+        "20261118_0040",
     )
 
 
@@ -170,13 +172,15 @@ def test_v1_1_documents_the_destructive_downgrade_boundary_truthfully() -> None:
 @pytest.mark.parametrize(
     ("revision", "expected"),
     [
+        ("20261118_0040", Compatibility.COMPATIBLE),
+        ("20260924_0039", Compatibility.TOO_OLD),
         ("20260923_0036", Compatibility.TOO_OLD),
         ("20260923_0037", Compatibility.TOO_OLD),
         ("20260924_0038", Compatibility.TOO_OLD),
-        ("20260924_0039", Compatibility.COMPATIBLE),
         ("20260911_0035", Compatibility.TOO_OLD),
         ("20260910_0034", Compatibility.TOO_OLD),
         ("20260909_0033", Compatibility.TOO_OLD),
+        ("20260909_0032a", Compatibility.TOO_OLD),
         ("20260909_0032", Compatibility.TOO_OLD),
         ("20260908_0028", Compatibility.TOO_OLD),
         ("20260908_0027", Compatibility.TOO_OLD),

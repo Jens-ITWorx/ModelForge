@@ -193,6 +193,35 @@ def test_enrollment_attempt_limiter_rejects_bursts() -> None:
     assert raised.value.status_code == 429
 
 
+def test_enrollment_attempt_limiter_bounds_and_expires_peer_state(monkeypatch) -> None:
+    now = [0.0]
+    monkeypatch.setattr(
+        "modelforge_api.api.routes.agent.time.monotonic", lambda: now[0]
+    )
+    limiter = AttemptLimiter(limit=2, window_seconds=60, max_peers=3)
+
+    for peer in ("peer-1", "peer-2", "peer-3"):
+        limiter.check(peer)
+
+    for index in range(100):
+        with pytest.raises(HTTPException) as raised:
+            limiter.check(f"unseen-peer-{index}")
+        assert raised.value.status_code == 429
+    assert len(limiter.attempts) == 3
+
+    # The cap must not evict a still-active peer's budget to admit a new source.
+    limiter.check("peer-1")
+    with pytest.raises(HTTPException):
+        limiter.check("peer-1")
+    with pytest.raises(HTTPException):
+        limiter.check("another-unseen-peer")
+    assert len(limiter.attempts) == 3
+
+    now[0] = 60.0
+    limiter.check("new-peer")
+    assert list(limiter.attempts) == ["new-peer"]
+
+
 def test_agent_openapi_contract_contains_versioned_surfaces_without_list_secret() -> None:
     schema = app.openapi()
     for path in (

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from modelforge_api.persistence.models import Base, ModelRevision, ProjectBinding
 from modelforge_api.services.recovery import RecoveryService
 from modelforge_api.services.recovery_fingerprint import (
+    CREATIVE_CPU_SCHEMA,
     CREATIVE_RESTORE_ERROR,
     CREATIVE_TABLES,
     _actual_table,
@@ -80,7 +81,12 @@ def _populate(session: Session, state: str = "granted"):
 
 
 @pytest.fixture
-def legacy():
+def source_revision():
+    return "20260909_0032"
+
+
+@pytest.fixture
+def legacy(source_revision):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
@@ -88,12 +94,17 @@ def legacy():
         # notification outbox and LAB evidence existed, so remove those future physical artifacts.
         connection.execute(text('DROP TABLE "alert_notification_deliveries"'))
         connection.execute(text("DROP TABLE selected_model_comparisons"))
+        # Schema 0032 also predates the 1.2.4 CPU tables (0032a).
+        if source_revision != CREATIVE_CPU_SCHEMA:
+            for name in ("external_creative_cpu_completions", "external_creative_cpu_allocations",
+                         "external_creative_cpu_resources", "external_creative_cpu_pools"):
+                connection.execute(text(f"DROP TABLE {name}"))
         recreate_0038_benchmark_runs(connection)
         _remove_lab_serving_job_link(connection)
         connection.execute(text("ALTER TABLE model_update_watches DROP COLUMN enabled"))
         connection.execute(text("ALTER TABLE model_update_watches DROP COLUMN version"))
         connection.execute(text("CREATE TABLE alembic_version(version_num VARCHAR(32))"))
-        connection.execute(text("INSERT INTO alembic_version VALUES ('20260909_0032')"))
+        connection.execute(text("INSERT INTO alembic_version VALUES (:revision)"), {"revision": source_revision})
     with Session(engine) as session:
         _populate(session)
         source = semantic_fingerprint(session.connection())
@@ -101,21 +112,26 @@ def legacy():
         module.op = Operations(MigrationContext.configure(session.connection()))
         module.upgrade()
         session.execute(text("UPDATE alembic_version SET version_num='20260909_0033'"))
+        if source_revision == CREATIVE_CPU_SCHEMA:
+            session.execute(text("INSERT INTO alembic_version VALUES (:revision)"), {"revision": source_revision})
         service = RecoveryService(session, Settings(_env_file=None))
         service.engine = SQLiteRecoveryTarget(session)  # type: ignore[assignment]
         yield session, source, service
     engine.dispose()
 
 
-def test_populated_source_projection_and_restore_preserve_all_other_identity(legacy):
+@pytest.mark.parametrize("source_revision", ["20260909_0032", CREATIVE_CPU_SCHEMA])
+def test_populated_source_projection_and_restore_preserve_all_other_identity(legacy, source_revision):
     session, source, service = legacy
     assert "hub_controls_projection" in source["tables"]["model_update_watches"]
     assert service._creative_allocation_residuals(TARGET) == 1
     assert service._reconcile_creative_allocations(TARGET) == 1
     session.execute(text("UPDATE model_update_watches SET check_token=NULL,check_until=NULL"))
     restored = semantic_fingerprint(session.connection())
-    contract = fingerprint_compatibility(source, restored, source_schema_revision="20260909_0032")
+    contract = fingerprint_compatibility(source, restored, source_schema_revision=source_revision)
     assert contract.compatible
+    if source_revision == CREATIVE_CPU_SCHEMA:
+        assert contract.mode.startswith("CREATIVE_CPU_STRICT|")
     assert audit_fingerprint_differences_are_compatible(source, restored, contract)
     row = session.execute(text("SELECT state,decision_code,uncertain_at,decision_evidence FROM external_creative_allocations")).one()
     assert row.state == "uncertain" and row.decision_code == CREATIVE_RESTORE_ERROR

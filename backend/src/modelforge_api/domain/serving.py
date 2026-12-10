@@ -21,7 +21,7 @@ class ServingModel(BaseModel):
 class SupplyChainReview(ServingModel):
     exact_revision_reviewed: Literal[True]
     artifact_hashes_reviewed: Literal[True]
-    safetensors_only: Literal[True]
+    safetensors_only: bool
     remote_code_required: Literal[False]
     pickle_present: Literal[False]
     scanner_evidence_reviewed: Literal[True]
@@ -33,12 +33,18 @@ class SupplyChainReview(ServingModel):
 
 
 class ProductionApprovalCreate(ServingModel):
-    capability: Literal["rag.embedding"] = "rag.embedding"
+    capability: Literal["rag.embedding", "assistant.ops"] = "rag.embedding"
     contract_version: Literal[1] = 1
     approved_by: str = Field(min_length=1, max_length=255)
     reason: str = Field(min_length=16, max_length=4000)
     supply_chain_review: SupplyChainReview
     deployment_config: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def embedding_format_review(self) -> ProductionApprovalCreate:
+        if self.capability == "rag.embedding" and not self.supply_chain_review.safetensors_only:
+            raise ValueError("embedding production approval requires safetensors-only review")
+        return self
 
 
 class ProductionApprovalResponse(ServingModel):
@@ -319,6 +325,7 @@ class CapabilityExperimentCreate(ServingModel):
         "document.ocr",
         "vision.embedding",
         "speech.transcription",
+        "assistant.ops",
     ] = "rag.embedding"
     purpose: str = Field(min_length=16, max_length=2000)
     expected_dimension: int = Field(default=1024, ge=32, le=8192)
@@ -370,6 +377,63 @@ class GatewayExecution(ServingModel):
 class GatewayUsage(ServingModel):
     input_count: int
     input_tokens: int
+
+
+class AssistantMessage(ServingModel):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(min_length=1, max_length=8192)
+
+    @field_validator("content")
+    @classmethod
+    def nonempty_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("assistant messages must contain non-empty text")
+        return value
+
+
+class AssistantInvokeRequest(ServingModel):
+    messages: list[AssistantMessage] = Field(min_length=1, max_length=16)
+    max_output_tokens: int = Field(default=256, strict=True, ge=1, le=1024)
+    temperature: float = Field(default=0, ge=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def bounded_text(self) -> AssistantInvokeRequest:
+        if sum(len(item.content.encode("utf-8")) for item in self.messages) > 32768:
+            raise ValueError("assistant text exceeds the 32 KiB capability budget")
+        if not any(item.role == "user" for item in self.messages):
+            raise ValueError("assistant request requires a user message")
+        return self
+
+
+class AssistantUsage(ServingModel):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+
+
+class AssistantInvokeResponse(ServingModel):
+    capability: Literal["assistant.ops@1"] = "assistant.ops@1"
+    content: str = Field(min_length=1, max_length=65536)
+    request_id: uuid.UUID
+    deployment_id: uuid.UUID
+    model_key: str
+    model_revision: str
+    artifact_digest: str
+    latency_ms: float = Field(ge=0, allow_inf_nan=False)
+    usage: AssistantUsage
+
+
+class AssistantConnectivityResponse(ServingModel):
+    client_id: uuid.UUID
+    project_key: str | None
+    capability: Literal["assistant.ops@1"] = "assistant.ops@1"
+    correlation_id: str
+    ready: bool
+    state: Literal["ready", "not_deployed", "unavailable"]
+    deployment_id: uuid.UUID | None = None
+    model_key: str | None = None
+    model_revision: str | None = None
+    artifact_digest: str | None = None
+    failure_code: str | None = None
 
 
 class EmbeddingInvokeResponse(ServingModel):
@@ -704,6 +768,7 @@ class AgentServingJobLease(ServingModel):
         "document.ocr",
         "vision.embedding",
         "speech.transcription",
+        "assistant.ops",
     ] = "rag.embedding"
     embedding_space_id: uuid.UUID | None = None
     expected_dimension: int | None = Field(default=None, ge=32, le=8192)

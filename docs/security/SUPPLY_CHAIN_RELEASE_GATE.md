@@ -74,7 +74,7 @@ The source phase collects findings without ignore flags or finding-based early e
 Python declarations are read with `tomllib`; a hand-maintained requirement subset is not accepted.
 Each PEP 517 backend requirement must have one exact version that matches both gate policy and
 `config/security/build-toolchain.lock`. The lock pins `pip==26.2.1`, `setuptools==84.0.0`,
-`wheel==0.48.0`, `msgpack==1.2.2`, `hatchling==1.32.4`, `editables==0.5` and Hatchling's complete build-time
+`wheel==0.48.0`, `msgpack==1.2.3`, `hatchling==1.32.4`, `editables==0.5` and Hatchling's complete build-time
 dependency closure. Every artifact is installed from PyPI with `--require-hashes --only-binary=:all:`.
 The msgpack hashes cover CPython 3.11-3.14 glibc x86_64/aarch64 wheels and
 CPython 3.12-3.14 Alpine musl x86_64/aarch64 wheels used by managed validation and release images.
@@ -149,7 +149,7 @@ target/name/version tuples are excluded from the PyPI requirements input; every 
 mandatory in the retained image inventory and the whole immutable image remains subject to Trivy.
 The allowlist is `conda==25.5.0`, `conda-build==25.5.0`,
 `conda-libmamba-solver==25.3.0`, `libmambapy==2.1.1`, `menuinst==2.2.0`,
-`torch==2.7.1+cu128`, `torchaudio==2.7.1+cu128`, and `torchvision==0.22.1+cu128`.
+`torch==2.10.0+cu128`, `torchaudio==2.10.0+cu128`, and `torchvision==0.25.0+cu128`.
 Absence or version drift fails before vulnerability evaluation.
 All four release images are rebuilt with `--pull --no-cache` for the explicit security profile.
 This prevents a previously cached package-manager upgrade layer from masquerading as a current
@@ -191,12 +191,12 @@ normalizer emits an exact version-1 object and exact finding keys: a constrained
 SHA-256 of Gitleaks' exact fingerprint. Unknown keys and `Secret`, `Match`, `Line`, author, email,
 the un-hashed fingerprint, source path or commit metadata fail or are absent from the artifact.
 
-A real pinned Gitleaks 8.30.1 scan on 2026-08-30 proved that the full non-shallow history contains
-two findings for one old M15 AES unit-test fixture. Rewriting canonical history is not an acceptable
-release operation. The fixture bytes were synthetic test material and never a credential or a
-production backup key, so the two observations are classified `FALSE_POSITIVE` in
-`config/security/gitleaks-false-positives.json` by exact SHA-256 of the Gitleaks fingerprint and
-exact rule ID. The registry contains no path, glob, commit or secret value.
+On 2026-11-26 the Gitleaks 8.30.1 history review identified seven false positives.
+Two observations refer to the synthetic M15 AES test fixture first reviewed on 2026-08-30.
+Three refer to Docker image tags in the deployment constraints and backport notes.
+Two refer to fixed SHA-256 checksums used by the assistant qualification evaluator.
+`config/security/gitleaks-false-positives.json` records each review under its exact rule ID
+and the SHA-256 of its Gitleaks fingerprint.
 
 This is deliberately narrower than a scanner allowlist:
 

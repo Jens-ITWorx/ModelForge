@@ -61,14 +61,14 @@ def test_secret_upgrade_dump_restore_and_immutable_ciphertext_grants(identity_da
         source = semantic_fingerprint(connection)
     archive = tmp_path / "pre-secret.dump"
     database.archive(archive)
-    alembic.upgrade(database.migration(), "head")
+    alembic.upgrade(database.migration(), CURRENT)
     with database.runtime.connect() as connection:
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == CURRENT
         restored = semantic_fingerprint(connection)
         contract = fingerprint_compatibility(source, restored, source_schema_revision=PRIOR)
         assert audit_fingerprint_differences_are_compatible(source, restored, contract)
     alembic.downgrade(database.migration(), PRIOR)
-    alembic.upgrade(database.migration(), "head")
+    alembic.upgrade(database.migration(), CURRENT)
     with Session(database.runtime) as session:
         _set(session)
     with database.runtime.connect() as connection:
@@ -89,7 +89,7 @@ def test_secret_upgrade_dump_restore_and_immutable_ciphertext_grants(identity_da
     with pytest.raises(RuntimeError, match="history exists"):
         alembic.downgrade(database.migration(), PRIOR)
     database.archive(archive, restore=True)
-    alembic.upgrade(database.migration(restored=True), "head")
+    alembic.upgrade(database.migration(restored=True), CURRENT)
     with database.restored_runtime.connect() as connection:
         restored = semantic_fingerprint(connection)
         assert audit_fingerprint_differences_are_compatible(source, restored, fingerprint_compatibility(source, restored, source_schema_revision=PRIOR))

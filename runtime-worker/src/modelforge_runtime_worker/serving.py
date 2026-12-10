@@ -3,6 +3,7 @@ from __future__ import annotations
 import socket
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,12 +45,21 @@ class ResidentSlot:
 class ServingEngine:
     """Bounded typed multi-residency worker; never an arbitrary model server."""
 
-    def __init__(self, artifact_root: Path, reclaim_tolerance_bytes: int) -> None:
+    def __init__(
+        self,
+        artifact_root: Path,
+        reclaim_tolerance_bytes: int,
+        before_ollama_load: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.artifact_root = artifact_root.resolve()
+        # Lets the host default Ollama model make room before an Ollama-backed load (ADR 0062).
+        self.before_ollama_load = before_ollama_load
         self.reclaim_tolerance_bytes = reclaim_tolerance_bytes
         self.worker_instance_id = f"{socket.gethostname()}-{uuid.uuid4()}"
         self.generation = int(time.time_ns())
         self.slots: dict[uuid.UUID, ResidentSlot] = {}
+        self._failed_adapters: dict[uuid.UUID, RuntimeAdapter] = {}
+        self._failed_leases: dict[uuid.UUID, AgentServingJobLease] = {}
         self._transition_state = "cold"
         self._last_deployment_id: uuid.UUID | None = None
         self._cold_health: dict[str, Any] = {
@@ -61,7 +71,11 @@ class ServingEngine:
 
     @property
     def deployment_id(self) -> uuid.UUID | None:
-        return self._last_deployment_id if self._last_deployment_id in self.slots else None
+        return (
+            self._last_deployment_id
+            if self._last_deployment_id in {*self.slots, *self._failed_adapters}
+            else None
+        )
 
     @property
     def adapter(self) -> RuntimeAdapter | None:
@@ -77,10 +91,17 @@ class ServingEngine:
 
     @property
     def load_count(self) -> int:
-        return sum(slot.load_count for slot in self.slots.values())
+        return sum(slot.load_count for slot in self.slots.values()) + len(self._failed_adapters)
 
     @property
     def health(self) -> dict[str, Any]:
+        if self._failed_adapters:
+            return {
+                "process": "healthy",
+                "runtime": "failed",
+                "model": "unknown",
+                "capability": "unavailable",
+            }
         if not self.slots:
             return self._cold_health
         return {
@@ -115,6 +136,27 @@ class ServingEngine:
                     revision_sha=slot.revision_sha,
                 )
                 for slot in self.slots.values()
+            ]
+            + [
+                AgentResidentState(
+                    deployment_id=deployment_id,
+                    state="failed",
+                    load_count=1,
+                    health=self.health,
+                    resident_vram_bytes=max(
+                        0,
+                        int(
+                            getattr(self._failed_adapters[deployment_id], "loaded", {}).get(
+                                "process_used_vram_bytes", 0
+                            )
+                        ),
+                    ),
+                    artifact_set_id=lease.artifact_set_id,
+                    runtime_profile_id=uuid.UUID(lease.runtime_profile["id"]),
+                    runtime_environment_fingerprint=lease.runtime_environment["fingerprint"],
+                    revision_sha=lease.revision_sha,
+                )
+                for deployment_id, lease in self._failed_leases.items()
             ],
         )
 
@@ -126,6 +168,11 @@ class ServingEngine:
         return confined(self.artifact_root, lease.artifact_relative_path)
 
     def _load(self, lease: AgentServingJobLease) -> tuple[dict[str, Any], dict[str, Any]]:
+        if lease.deployment_id in self._failed_adapters:
+            raise ProbeFailure(
+                "RESIDENCY_UNCERTAIN",
+                "owned external residency requires explicit unload before reload",
+            )
         existing = self.slots.get(lease.deployment_id)
         if existing:
             self._last_deployment_id = lease.deployment_id
@@ -145,86 +192,107 @@ class ServingEngine:
         adapter = adapter_for(str(lease.runtime_profile["adapter"]))
         adapter.inspect_support(lease.model_dump(mode="json"))
         adapter.prepare()
-        adapter.start(model_path, lease.runtime_profile)
-        if lease.capability == "rag.embedding":
-            if not isinstance(adapter, SentenceTransformersAdapter):
-                raise ProbeFailure("RUNTIME_INCOMPATIBLE", "embedding adapter is invalid")
-            health_input_type = (
-                "document"
-                if lease.runtime_profile.get("launch_parameters", {}).get(
-                    "embedding_input_semantics"
+        if self.before_ollama_load and lease.runtime_profile.get("adapter") == "ollama":
+            self.before_ollama_load(lease.runtime_profile)
+        try:
+            adapter.start(model_path, lease.runtime_profile)
+            if lease.capability == "rag.embedding":
+                if not isinstance(adapter, SentenceTransformersAdapter):
+                    raise ProbeFailure("RUNTIME_INCOMPATIBLE", "embedding adapter is invalid")
+                health_input_type = (
+                    "document"
+                    if lease.runtime_profile.get("launch_parameters", {}).get(
+                        "embedding_input_semantics"
+                    )
+                    else "raw"
                 )
-                else "raw"
-            )
-            health_probe = adapter.invoke(
-                ["ModelForge capability functional health probe"],
-                input_type=health_input_type,
-            )
-            if (
-                health_probe["dimension"] != lease.expected_dimension
-                or health_probe["finite"] is not True
-                or health_probe["normalized"] is not True
-            ):
-                adapter.unload()
-                raise ProbeFailure("HEALTHCHECK_FAILED", "functional embedding health probe failed")
-            health_summary = {"functional_health_dimension": health_probe["dimension"]}
-        elif lease.capability == "rag.reranking":
-            if not isinstance(adapter, QwenRerankerAdapter):
-                raise ProbeFailure("RUNTIME_INCOMPATIBLE", "reranker adapter is invalid")
-            health_probe = adapter.probe("ModelForge local reranking health query")
-            if health_probe.get("finite") is not True or health_probe.get("count") != 1:
-                adapter.unload()
-                raise ProbeFailure("HEALTHCHECK_FAILED", "functional reranking health probe failed")
-            health_summary = {"functional_health_ranking": True}
-        else:
-            health_probe = adapter.probe("ModelForge specialized capability health probe")
-            expected_output = {
-                "document.ocr": "ocr_text",
-                "vision.embedding": "float_vector",
-                "speech.transcription": "transcription",
-            }[lease.capability]
-            if (
-                health_probe.get("status") != "passed"
-                or health_probe.get("output_type") != expected_output
-            ):
-                adapter.unload()
-                raise ProbeFailure("HEALTHCHECK_FAILED", "specialized functional probe failed")
-            health_summary = {"functional_health_output_type": expected_output}
-        health = {
-            "process": "healthy",
-            "runtime": "healthy",
-            "model": "healthy",
-            "capability": "healthy",
-        }
-        slot = ResidentSlot(
-            deployment_id=lease.deployment_id,
-            adapter=adapter,
-            artifact_set_id=lease.artifact_set_id,
-            runtime_profile_id=str(lease.runtime_profile.get("id", "")),
-            runtime_environment_fingerprint=str(lease.runtime_environment.get("fingerprint", "")),
-            revision_sha=lease.revision_sha,
-            health=health,
-            baseline_vram_bytes=int(adapter.before["used_vram_bytes"]),
-            loaded_vram_bytes=int(adapter.loaded["used_vram_bytes"]),
-            baseline_process_vram_bytes=int(adapter.before["process_used_vram_bytes"]),
-            loaded_process_vram_bytes=int(adapter.loaded["process_used_vram_bytes"]),
-        )
-        self.slots[lease.deployment_id] = slot
-        self._last_deployment_id = lease.deployment_id
-        self._transition_state = "warm"
-        return (
-            health_summary,
-            {
-                "load_time_ms": adapter.load_time_ms,
-                "baseline_vram_bytes": slot.baseline_vram_bytes,
-                "loaded_vram_bytes": slot.loaded_vram_bytes,
-                "baseline_process_vram_bytes": slot.baseline_process_vram_bytes,
-                "loaded_process_vram_bytes": slot.loaded_process_vram_bytes,
-                "health_inference_time_ms": float(
-                    health_probe.get("inference_time_ms", health_probe.get("latency_ms", 0.0))
+                health_probe = adapter.invoke(
+                    ["ModelForge capability functional health probe"],
+                    input_type=health_input_type,
+                )
+                if (
+                    health_probe["dimension"] != lease.expected_dimension
+                    or health_probe["finite"] is not True
+                    or health_probe["normalized"] is not True
+                ):
+                    raise ProbeFailure(
+                        "HEALTHCHECK_FAILED", "functional embedding health probe failed"
+                    )
+                health_summary = {"functional_health_dimension": health_probe["dimension"]}
+            elif lease.capability == "rag.reranking":
+                if not isinstance(adapter, QwenRerankerAdapter):
+                    raise ProbeFailure("RUNTIME_INCOMPATIBLE", "reranker adapter is invalid")
+                health_probe = adapter.probe("ModelForge local reranking health query")
+                if health_probe.get("finite") is not True or health_probe.get("count") != 1:
+                    raise ProbeFailure(
+                        "HEALTHCHECK_FAILED", "functional reranking health probe failed"
+                    )
+                health_summary = {"functional_health_ranking": True}
+            else:
+                health_probe = adapter.probe("ModelForge specialized capability health probe")
+                expected_output = {
+                    "assistant.ops": "assistant_text",
+                    "document.ocr": "ocr_text",
+                    "vision.embedding": "float_vector",
+                    "speech.transcription": "transcription",
+                }[lease.capability]
+                if (
+                    health_probe.get("status") != "passed"
+                    or health_probe.get("output_type") != expected_output
+                ):
+                    raise ProbeFailure("HEALTHCHECK_FAILED", "specialized functional probe failed")
+                health_summary = {"functional_health_output_type": expected_output}
+            health = {
+                "process": "healthy",
+                "runtime": "healthy",
+                "model": "healthy",
+                "capability": "healthy",
+            }
+            slot = ResidentSlot(
+                deployment_id=lease.deployment_id,
+                adapter=adapter,
+                artifact_set_id=lease.artifact_set_id,
+                runtime_profile_id=str(lease.runtime_profile.get("id", "")),
+                runtime_environment_fingerprint=str(
+                    lease.runtime_environment.get("fingerprint", "")
                 ),
-            },
-        )
+                revision_sha=lease.revision_sha,
+                health=health,
+                baseline_vram_bytes=int(adapter.before["used_vram_bytes"]),
+                loaded_vram_bytes=int(adapter.loaded["used_vram_bytes"]),
+                baseline_process_vram_bytes=int(adapter.before["process_used_vram_bytes"]),
+                loaded_process_vram_bytes=int(adapter.loaded["process_used_vram_bytes"]),
+            )
+            self.slots[lease.deployment_id] = slot
+            self._last_deployment_id = lease.deployment_id
+            self._transition_state = "warm"
+            return (
+                health_summary,
+                {
+                    "load_time_ms": adapter.load_time_ms,
+                    "baseline_vram_bytes": slot.baseline_vram_bytes,
+                    "loaded_vram_bytes": slot.loaded_vram_bytes,
+                    "baseline_process_vram_bytes": slot.baseline_process_vram_bytes,
+                    "loaded_process_vram_bytes": slot.loaded_process_vram_bytes,
+                    "health_inference_time_ms": float(
+                        health_probe.get("inference_time_ms", health_probe.get("latency_ms", 0.0))
+                    ),
+                },
+            )
+
+        except Exception:  # noqa: BLE001 - lifecycle boundary must reclaim partial loads.
+            self._transition_state = "failed"
+            try:
+                adapter.stop()
+                adapter.unload()
+            except Exception:  # noqa: BLE001 - retain ownership until cold is proven.
+                self._failed_adapters[lease.deployment_id] = adapter
+                self._failed_leases[lease.deployment_id] = lease
+                self._last_deployment_id = lease.deployment_id
+                raise ProbeFailure(
+                    "RESIDENCY_UNCERTAIN", "failed runtime load could not prove model cleanup"
+                ) from None
+            raise
 
     def _invoke(self, lease: AgentServingJobLease) -> tuple[dict[str, Any], dict[str, Any]]:
         slot = self.slots.get(lease.deployment_id)
@@ -263,6 +331,7 @@ class ServingEngine:
                 raise ProbeFailure("INVALID_INPUT", "modality invoke payload is missing")
             result = adapter.invoke_modality(lease.modality_payload)
             expected_output = {
+                "assistant.ops": "assistant_text",
                 "document.ocr": "ocr_text",
                 "vision.embedding": "float_vector",
                 "speech.transcription": "transcription",
@@ -341,6 +410,34 @@ class ServingEngine:
     def _unload(self, lease: AgentServingJobLease) -> tuple[dict[str, Any], dict[str, Any]]:
         slot = self.slots.get(lease.deployment_id)
         if slot is None:
+            failed = self._failed_adapters.get(lease.deployment_id)
+            if failed is not None:
+                failed.stop()
+                failed.unload()
+                del self._failed_adapters[lease.deployment_id]
+                del self._failed_leases[lease.deployment_id]
+            elif lease.capability == "assistant.ops":
+                from modelforge_runtime_worker.ollama_assistant import OllamaAssistantAdapter
+
+                alias = lease.runtime_profile.get("launch_parameters", {}).get("ollama_model")
+                competing_profiles = [
+                    getattr(slot.adapter, "profile", {}) for slot in self.slots.values()
+                ]
+                competing_profiles.extend(
+                    item.runtime_profile for item in self._failed_leases.values()
+                )
+                if alias and any(
+                    profile.get("launch_parameters", {}).get("ollama_model") == alias
+                    for profile in competing_profiles
+                ):
+                    raise ProbeFailure(
+                        "RESIDENCY_CONFLICT",
+                        "another deployment owns this external model residency",
+                    )
+                inspector = OllamaAssistantAdapter()
+                inspector.inspect_support(lease.model_dump(mode="json"))
+                inspector.prepare()
+                inspector.cleanup_failed_probe(lease.runtime_profile)
             self._transition_state = "warm" if self.slots else "cold"
             return {"reclaimed": True, "already_cold": True}, {
                 "after_unload_vram_bytes": gpu_sample()["used_vram_bytes"],
