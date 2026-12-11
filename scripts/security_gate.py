@@ -1652,7 +1652,7 @@ def _validate_non_api_origin_contexts(content: bytes) -> None:
         ),
         b"https://react.dev": (b"/errors/",),
         b"https://git.example.com": (
-            b"/Jens/ITWorx-ModelForge/src/branch/master/docs/",
+            b"/example/modelforge/src/branch/master/docs/",
         ),
     }
     for representation in (normalized, collapsed):
