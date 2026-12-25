@@ -38,7 +38,7 @@
 .benchmark-suite-card label, .benchmark-target-card label { color: var(--text-secondary); }
 .benchmark-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3) var(--s-4); margin: var(--s-4) 0 0; }
 .benchmark-facts > div { min-width: 0; }
-.benchmark-facts dt { margin-bottom: var(--s-1); color: var(--text-muted); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .06em; }
+.benchmark-facts dt { margin-bottom: var(--s-1); color: var(--text-muted); font-size: var(--t-xs);  }
 .benchmark-facts dd { margin: 0; color: var(--text-secondary); font-size: var(--t-base); overflow-wrap: anywhere; }
 .benchmark-inline-warning { padding: var(--s-3); border-left: 2px solid var(--warn); background: var(--warn-surface); color: var(--warn) !important; }
 .benchmark-start-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s-3) var(--s-5); }

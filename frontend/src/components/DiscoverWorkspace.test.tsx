@@ -134,7 +134,7 @@ describe("begeleide modelzoek- en downloadflow", () => {
       created_at: snapshot.observed_at, updated_at: snapshot.observed_at,
     }]);
     render(<DiscoverWorkspace />);
-    expect(await screen.findByText("50% · 0.0 KiB / 0.0 KiB")).toBeInTheDocument();
+    expect(await screen.findByText("50% · 0,0 KiB / 0,0 KiB")).toBeInTheDocument();
     expect(screen.getByText("temporary network failure")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Opnieuw proberen" })).toBeInTheDocument();
   });

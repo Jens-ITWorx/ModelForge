@@ -12,6 +12,23 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+PRIMARY_WEIGHT_MEDIA = "application/vnd.ollama.image.model"
+#: Extra GGUF weight layers some packages carry beside the primary weight (a vision projector, a
+#: speculative-decoding draft model). They are weights, not metadata, and are verified as GGUF.
+EXTRA_WEIGHT_MEDIA = frozenset(
+    {"application/vnd.ollama.image.projector", "application/vnd.ollama.image.draft"}
+)
+METADATA_MEDIA = frozenset(
+    {
+        "application/vnd.docker.container.image.v1+json",
+        "application/vnd.ollama.image.template",
+        "application/vnd.ollama.image.params",
+        "application/vnd.ollama.image.system",
+        "application/vnd.ollama.image.license",
+        "application/vnd.ollama.image.messages",
+    }
+)
+
 
 def confined_path(root: Path, relative: Path) -> Path:
     current = root
@@ -84,11 +101,13 @@ def stage(
         raise ValueError("MANIFEST_DIGEST_CHANGED")
     manifest = json.loads(raw)
     rows = [manifest["config"], *manifest["layers"]]
-    weights = [
-        item
-        for item in manifest["layers"]
-        if item["mediaType"] == "application/vnd.ollama.image.model"
-    ]
+    if any(
+        item.get("mediaType")
+        not in {PRIMARY_WEIGHT_MEDIA, *EXTRA_WEIGHT_MEDIA, *METADATA_MEDIA}
+        for item in rows
+    ):
+        raise ValueError("LAYER_MEDIA_TYPE_UNSUPPORTED")
+    weights = [item for item in manifest["layers"] if item["mediaType"] == PRIMARY_WEIGHT_MEDIA]
     if len(weights) != 1:
         raise ValueError("WEIGHT_VARIANT_UNSUPPORTED")
     total = sum(int(item["size"]) for item in rows)
@@ -115,12 +134,13 @@ def stage(
             or digest_file(source_blob) != (digest, int(item["size"]))
         ):
             raise ValueError("SOURCE_LAYER_DIGEST_CHANGED")
-        weight = item["mediaType"] == "application/vnd.ollama.image.model"
+        primary = item["mediaType"] == PRIMARY_WEIGHT_MEDIA
+        weight = primary or item["mediaType"] in EXTRA_WEIGHT_MEDIA
         if weight:
             with source_blob.open("rb") as handle:
                 if handle.read(4) != b"GGUF":
                     raise ValueError("WEIGHT_FORMAT_INVALID")
-        filename = "model.gguf" if weight else "layer-" + digest + ".blob"
+        filename = "model.gguf" if primary else "layer-" + digest + ".blob"
         staged = target / filename
         if staged.exists():
             if staged.is_symlink() or digest_file(staged) != (

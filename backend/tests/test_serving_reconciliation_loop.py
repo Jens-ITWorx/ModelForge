@@ -61,3 +61,18 @@ async def test_transient_failure_logged_safely_and_next_cycle_runs(monkeypatch, 
     assert uuid.UUID(details["correlation_id"])
     assert "private" not in repr(logger.error.call_args)
     assert session.return_value.__exit__.call_count == 2
+
+
+def test_reconciliation_builds_its_manifest_registry_and_redis_client_once(monkeypatch):
+    settings = Settings(_env_file=None, env="test")
+    loop = module.ServingReconciliationService(settings, MagicMock())
+    monkeypatch.setattr(module, "Session", MagicMock())
+    registry = MagicMock()
+    store = MagicMock()
+    monkeypatch.setattr(module, "ManifestRegistry", registry)
+    monkeypatch.setattr(module, "RedisPayloadStore", store)
+    monkeypatch.setattr(module, "ServingService", MagicMock())
+    for _ in range(3):
+        loop._reconcile_once()
+    assert registry.call_count == 1
+    assert store.call_count == 1

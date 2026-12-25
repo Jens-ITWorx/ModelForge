@@ -57,14 +57,14 @@ describe("AuditTimelinePanel", () => {
     expect(screen.queryByText("FRONTEND_MUST_NOT_RENDER_SECRET")).not.toBeInTheDocument();
     expect(screen.queryByText(/details/i)).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("Principal"), { target: { value: "alice" } });
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "updated" } });
+    fireEvent.change(screen.getByLabelText("Uitvoerder"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Actie"), { target: { value: "updated" } });
     fireEvent.change(screen.getByLabelText("Resource"), { target: { value: "model-2" } });
-    fireEvent.change(screen.getByLabelText("Outcome"), { target: { value: "success" } });
-    fireEvent.change(screen.getByLabelText("Correlation ID"), { target: { value: "trace-2" } });
-    fireEvent.change(screen.getByLabelText("Occurred after"), { target: { value: "2026-09-23T08:00" } });
-    fireEvent.change(screen.getByLabelText("Occurred before"), { target: { value: "2026-09-23T09:00" } });
-    fireEvent.click(screen.getByRole("button", { name: "Search audit timeline" }));
+    fireEvent.change(screen.getByLabelText("Resultaat"), { target: { value: "success" } });
+    fireEvent.change(screen.getByLabelText("Correlatie-ID"), { target: { value: "trace-2" } });
+    fireEvent.change(screen.getByLabelText("Opgetreden na"), { target: { value: "2026-09-23T08:00" } });
+    fireEvent.change(screen.getByLabelText("Opgetreden vóór"), { target: { value: "2026-09-23T09:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Audit-tijdlijn doorzoeken" }));
 
     await waitFor(() => expect(api.auditTimeline).toHaveBeenCalledTimes(2));
     expect(api.auditTimeline).toHaveBeenLastCalledWith({
@@ -87,7 +87,7 @@ describe("AuditTimelinePanel", () => {
 
     render(<AuditTimelinePanel token="admin-session" />);
     expect(await screen.findByText("MODEL_UPDATED")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load next page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Volgende pagina laden" }));
 
     expect(await screen.findByText("MODEL_CREATED")).toBeInTheDocument();
     expect(api.auditTimeline).toHaveBeenLastCalledWith({ limit: 50, cursor: "opaque-cursor" }, "admin-session");
@@ -99,7 +99,7 @@ describe("AuditTimelinePanel", () => {
 
     render(<AuditTimelinePanel token="operator-session" />);
 
-    expect(await screen.findByText("Administrator access is required to view audit events.")).toBeInTheDocument();
+    expect(await screen.findByText("Beheerderstoegang is vereist om auditgebeurtenissen te bekijken.")).toBeInTheDocument();
     expect(timeline).not.toHaveBeenCalled();
   });
 
@@ -110,9 +110,9 @@ describe("AuditTimelinePanel", () => {
 
     render(<AuditTimelinePanel token="admin-session" />);
     await waitFor(() => expect(timeline).toHaveBeenCalledOnce());
-    expect(screen.getByText("Loading audit events…")).toBeInTheDocument();
+    expect(screen.getByText("Auditgebeurtenissen laden…")).toBeInTheDocument();
     resolvePage?.(page([]));
-    expect(await screen.findByText("No audit events match these filters.")).toBeInTheDocument();
+    expect(await screen.findByText("Geen auditgebeurtenissen komen overeen met deze filters.")).toBeInTheDocument();
   });
 
   it("uses a generic retry message and does not display raw API errors", async () => {
@@ -122,9 +122,9 @@ describe("AuditTimelinePanel", () => {
       .mockResolvedValueOnce(page([event(1)]));
 
     render(<AuditTimelinePanel token="admin-session" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Audit events could not be loaded.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Auditgebeurtenissen konden niet worden geladen.");
     expect(screen.queryByText("LEAKED_API_SECRET_ERROR")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Opnieuw proberen" }));
     expect(await screen.findByText("MODEL_UPDATED")).toBeInTheDocument();
   });
 
@@ -133,17 +133,17 @@ describe("AuditTimelinePanel", () => {
     const timeline = vi.spyOn(api, "auditTimeline").mockResolvedValue(page([]));
 
     render(<AuditTimelinePanel token="admin-session" />);
-    await screen.findByText("No audit events match these filters.");
-    fireEvent.change(screen.getByLabelText("Occurred after"), { target: { value: "2026-09-23T08:00" } });
-    fireEvent.click(screen.getByRole("button", { name: "Search audit timeline" }));
+    await screen.findByText("Geen auditgebeurtenissen komen overeen met deze filters.");
+    fireEvent.change(screen.getByLabelText("Opgetreden na"), { target: { value: "2026-09-23T08:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Audit-tijdlijn doorzoeken" }));
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter both time bounds to search the audit timeline.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Geef beide tijdsgrenzen op om de audit-tijdlijn te doorzoeken.");
     expect(timeline).toHaveBeenCalledTimes(1);
 
-    fireEvent.change(screen.getByLabelText("Occurred after"), { target: { value: "2024-01-01T00:00" } });
-    fireEvent.change(screen.getByLabelText("Occurred before"), { target: { value: "2025-01-03T00:00" } });
-    fireEvent.click(screen.getByRole("button", { name: "Search audit timeline" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("The time range cannot exceed 366 days.");
+    fireEvent.change(screen.getByLabelText("Opgetreden na"), { target: { value: "2024-01-01T00:00" } });
+    fireEvent.change(screen.getByLabelText("Opgetreden vóór"), { target: { value: "2025-01-03T00:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Audit-tijdlijn doorzoeken" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Het tijdsbereik mag niet meer dan 366 dagen bedragen.");
     expect(timeline).toHaveBeenCalledTimes(1);
   });
 });

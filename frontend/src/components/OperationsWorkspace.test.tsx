@@ -87,9 +87,9 @@ function mockOperations(failingRoutes: string[] = [], incidentRows?: unknown[]):
 }
 
 async function load(): Promise<void> {
-  fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-  fireEvent.click(screen.getByRole("button", { name: "Load operations" }));
-  await screen.findByText("DEGRADED");
+  fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Operaties laden" }));
+  await screen.findByText("Werkt beperkt");
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -97,13 +97,13 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("M14 operations workspace", () => {
   it("shows admin update evidence as read-only and never offers update execution", async () => {
     mockOperations(); render(<OperationsWorkspace role="admin" />); await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Update preflight" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Voorcontrole update" }));
 
-    expect(await screen.findByRole("heading", { name: "ModelForge update preflight" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Voorcontrole van de ModelForge-update" })).toBeInTheDocument();
     expect(screen.getByText("1.3.0-rc.1")).toBeInTheDocument();
-    expect(within(screen.getByRole("article", { name: "Approved release" })).getAllByText("UNKNOWN").length).toBeGreaterThan(0);
-    expect(screen.getByText(/Any update remains human controlled/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /install|apply|deploy/i })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "Goedgekeurde release" })).getAllByText("Onbekend").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Elke update blijft onder menselijke controle/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /install|apply|deploy|installeer|toepassen|uitrollen/i })).not.toBeInTheDocument();
     const request = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith("/admin/updates/preflight"));
     expect(request).toBeDefined();
     expect((request?.[1] as RequestInit | undefined)?.method ?? "GET").toBe("GET");
@@ -111,16 +111,16 @@ describe("M14 operations workspace", () => {
 
   it("hides the update preflight tab from operator sessions", async () => {
     mockOperations(); render(<OperationsWorkspace role="operator" />); await load();
-    expect(screen.queryByRole("tab", { name: "Update preflight" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Voorcontrole update" })).not.toBeInTheDocument();
   });
 
   it("shows a bounded read-only attention summary and avoids mutating inventory routes", async () => {
     mockOperations(); render(<OperationsWorkspace />); await load();
 
-    expect(screen.getByRole("heading", { name: "Operations attention" })).toBeInTheDocument();
-    expect(screen.getByRole("article", { name: "Artifact jobs" })).toHaveTextContent("0 open · 0 failed");
-    expect(screen.getByRole("article", { name: "Active lease records" })).toHaveTextContent("IN PROGRESS");
-    expect(screen.getByRole("article", { name: "Backup freshness" })).toHaveTextContent("FRESH");
+    expect(screen.getByRole("heading", { name: "Aandacht voor operaties" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Artifacttaken" })).toHaveTextContent("0 open · 0 mislukt");
+    expect(screen.getByRole("article", { name: "Actieve leaserecords" })).toHaveTextContent("Bezig");
+    expect(screen.getByRole("article", { name: "Actualiteit van back-ups" })).toHaveTextContent("Actueel");
     const requestedUrls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
     expect(requestedUrls.some((url) => url.includes("/api/v1/scheduler"))).toBe(false);
     expect(requestedUrls.some((url) => url.includes("/creative-resource/allocations"))).toBe(false);
@@ -129,7 +129,7 @@ describe("M14 operations workspace", () => {
   it("shows current lease project, node and deployment identities without asserting GPU residency", async () => {
     mockOperations(); render(<OperationsWorkspace role="admin" />); await load();
 
-    const leases = screen.getByRole("article", { name: "Active lease records" });
+    const leases = screen.getByRole("article", { name: "Actieve leaserecords" });
     expect(leases).toHaveTextContent("ACTIVE");
     expect(leases).toHaveTextContent("RUNNING");
     expect(leases).toHaveTextContent("project-1");
@@ -142,28 +142,28 @@ describe("M14 operations workspace", () => {
   it("keeps the active lease inventory UNKNOWN when its API read fails", async () => {
     mockOperations(["/admin/operations/active-leases"]); render(<OperationsWorkspace role="admin" />); await load();
 
-    const leases = screen.getByRole("article", { name: "Active lease records" });
-    expect(leases).toHaveTextContent("UNKNOWN");
-    expect(leases).toHaveTextContent("Read failed");
-    expect(screen.queryByText("Operational view unavailable")).not.toBeInTheDocument();
+    const leases = screen.getByRole("article", { name: "Actieve leaserecords" });
+    expect(leases).toHaveTextContent("Onbekend");
+    expect(leases).toHaveTextContent("Lezen mislukt");
+    expect(screen.queryByText("Operationele weergave niet beschikbaar")).not.toBeInTheDocument();
   });
 
   it("keeps a failed backup read unknown while other cockpit evidence loads", async () => {
     mockOperations(["/admin/recovery/dashboard"]); render(<OperationsWorkspace />); await load();
 
-    expect(screen.getByRole("article", { name: "Backup freshness" })).toHaveTextContent("UNKNOWN");
-    expect(screen.getByRole("article", { name: "Backup freshness" })).toHaveTextContent("Read failed");
-    expect(screen.getByRole("article", { name: "Artifact jobs" })).toHaveTextContent("0 open · 0 failed");
-    expect(screen.queryByText("Operational view unavailable")).not.toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Actualiteit van back-ups" })).toHaveTextContent("Onbekend");
+    expect(screen.getByRole("article", { name: "Actualiteit van back-ups" })).toHaveTextContent("Lezen mislukt");
+    expect(screen.getByRole("article", { name: "Artifacttaken" })).toHaveTextContent("0 open · 0 mislukt");
+    expect(screen.queryByText("Operationele weergave niet beschikbaar")).not.toBeInTheDocument();
   });
 
   it("adds an admin audit tab with the shared keyboard tab semantics", async () => {
     mockOperations(); render(<OperationsWorkspace />); await load();
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "End" });
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Overzicht" }), { key: "End" });
 
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/api/v1/admin/audit/events"))).toBe(true));
-    expect(await screen.findByText("No audit events match these filters.")).toBeInTheDocument();
-    const auditTab = screen.getByRole("tab", { name: "Audit Timeline" });
+    expect(await screen.findByText("Geen auditgebeurtenissen komen overeen met deze filters.")).toBeInTheDocument();
+    const auditTab = screen.getByRole("tab", { name: "Audit-tijdlijn" });
     expect(auditTab).toHaveAttribute("aria-selected", "true");
     expect(auditTab).toHaveAttribute("tabindex", "0");
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", auditTab.id);
@@ -172,33 +172,33 @@ describe("M14 operations workspace", () => {
 
   it("separates current degradation from historical evidence confidence", async () => {
     mockOperations(); render(<OperationsWorkspace />); await load();
-    expect(screen.getByText("CRITICAL ACTIVE")).toBeInTheDocument();
-    expect(screen.getByText("Historical samples available")).toBeInTheDocument();
+    expect(screen.getByText("Kritiek actief")).toBeInTheDocument();
+    expect(screen.getByText("Historische samples beschikbaar")).toBeInTheDocument();
     expect(screen.getAllByText("rag.embedding")).toHaveLength(2);
     expect(screen.getByText(/"project": "examplerag"/)).toBeInTheDocument();
   });
 
   it("renders insufficient SLO data and production error budget without inventing health", async () => {
     mockOperations(); render(<OperationsWorkspace />); await load();
-    fireEvent.click(screen.getByRole("tab", { name: "SLOs" }));
+    fireEvent.click(screen.getByRole("tab", { name: "SLO's" }));
     expect(screen.getByText("INSUFFICIENT DATA")).toBeInTheDocument();
-    expect(screen.getByText("2 (0 bad)")).toBeInTheDocument();
-    expect(screen.getByText("0.02 remaining")).toBeInTheDocument();
+    expect(screen.getByText("2 (0 slecht)")).toBeInTheDocument();
+    expect(screen.getByText("nog 0,02 over")).toBeInTheDocument();
   });
 
   it("shows alert lifecycle, stale capacity decomposition and incident causality", async () => {
     mockOperations(); render(<OperationsWorkspace />); await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Meldingen" }));
     expect(screen.getByText("GPU Node is offline")).toBeInTheDocument();
     expect(screen.getByText("Storage headroom recovered")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Acknowledge" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bevestigen" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "GPU" }));
-    expect(screen.getByText("External usage")).toBeInTheDocument();
-    expect(screen.getByText("Schedulable")).toBeInTheDocument();
+    expect(screen.getByText("Extern gebruik")).toBeInTheDocument();
+    expect(screen.getByText("Plaatsbaar")).toBeInTheDocument();
     expect(screen.getByText("STALE")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Capacity" }));
-    expect(screen.getByText(/INSUFFICIENT_DATA · at least three persisted samples/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Incidents" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Capaciteit" }));
+    expect(screen.getByText(/ONVOLDOENDE GEGEVENS · minstens drie opgeslagen samples/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Incidenten" }));
     expect(screen.getByText("LIKELY_ROOT")).toBeInTheDocument();
   });
 
@@ -211,15 +211,15 @@ describe("M14 operations workspace", () => {
     }));
     mockOperations([], incidentRows);
     render(<OperationsWorkspace />); await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Incidents" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Incidenten" }));
 
     expect(screen.getByRole("heading", { name: "Operational incident 1" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Operational incident 101" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load older incidents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Oudere incidenten laden" }));
     expect(await screen.findByRole("heading", { name: "Operational incident 101" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Operational incident 200" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load older incidents" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Load older incidents" })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Oudere incidenten laden" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Oudere incidenten laden" })).not.toBeInTheDocument());
 
     const incidentRequests = vi.mocked(fetch).mock.calls
       .map(([input]) => new URL(String(input), "http://localhost"))
@@ -231,39 +231,39 @@ describe("M14 operations workspace", () => {
 
   it("opens the exact alert selected by Quick Jump after loading the bounded index", async () => {
     mockOperations(); const view = render(<OperationsWorkspace targetAlertId="alert-1" />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load operations" }));
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Operaties laden" }));
     expect(await screen.findByText("GPU Node is offline")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true");
-    expect(within(screen.getByRole("article", { name: "Alert alert-1" })).getByText("QUICK JUMP TARGET")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Meldingen" })).toHaveAttribute("aria-selected", "true");
+    expect(within(screen.getByRole("article", { name: "Melding alert-1" })).getByText("Snelsprongdoel")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Overzicht" }));
     view.rerender(<OperationsWorkspace targetAlertId="alert-2" />);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true"));
-    expect(within(screen.getByRole("article", { name: "Alert alert-2" })).getByText("QUICK JUMP TARGET")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Meldingen" })).toHaveAttribute("aria-selected", "true"));
+    expect(within(screen.getByRole("article", { name: "Melding alert-2" })).getByText("Snelsprongdoel")).toBeInTheDocument();
 
     view.rerender(<OperationsWorkspace targetAlertId="missing-alert" />);
-    expect(await screen.findByRole("status")).toHaveTextContent(/Alert missing-alert was not found/i);
-    expect(screen.queryByText("QUICK JUMP TARGET")).not.toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(/Melding missing-alert staat niet in de geladen/i);
+    expect(screen.queryByText("Snelsprongdoel")).not.toBeInTheDocument();
 
     view.rerender(<OperationsWorkspace targetAlertId="alert-1" />);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Alerts" })).toHaveAttribute("aria-selected", "true"));
-    expect(within(screen.getByRole("article", { name: "Alert alert-1" })).getByText("QUICK JUMP TARGET")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Meldingen" })).toHaveAttribute("aria-selected", "true"));
+    expect(within(screen.getByRole("article", { name: "Melding alert-1" })).getByText("Snelsprongdoel")).toBeInTheDocument();
   });
 
   it("does not select a different alert when a Quick Jump target is absent", async () => {
     mockOperations(); render(<OperationsWorkspace targetAlertId="missing-alert" />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load operations" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(/Alert missing-alert was not found/i);
-    expect(screen.queryByText("QUICK JUMP TARGET")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Operaties laden" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/Melding missing-alert staat niet in de geladen/i);
+    expect(screen.queryByText("Snelsprongdoel")).not.toBeInTheDocument();
   });
 
   it("keeps the existing tabs and supports keyboard selection of Audit Timeline and Troubleshooting", async () => {
     mockOperations(); render(<OperationsWorkspace />); await load();
-    const overviewTab = screen.getByRole("tab", { name: "Overview" });
-    const troubleshootingTab = screen.getByRole("tab", { name: "Troubleshooting" });
-    const auditTab = screen.getByRole("tab", { name: "Audit Timeline" });
+    const overviewTab = screen.getByRole("tab", { name: "Overzicht" });
+    const troubleshootingTab = screen.getByRole("tab", { name: "Probleemoplossing" });
+    const auditTab = screen.getByRole("tab", { name: "Audit-tijdlijn" });
     fireEvent.keyDown(overviewTab, { key: "End" });
 
     expect(auditTab).toHaveAttribute("aria-selected", "true");
@@ -272,7 +272,7 @@ describe("M14 operations workspace", () => {
     expect(troubleshootingTab).toHaveAttribute("aria-selected", "true");
     await waitFor(() => expect(troubleshootingTab).toHaveFocus());
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", troubleshootingTab.id);
-    expect(screen.getByRole("tab", { name: "Self Check" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Capacity" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Zelftest" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Capaciteit" })).toBeInTheDocument();
   });
 });

@@ -50,9 +50,9 @@ describe("model access serving identity", () => {
     } as CapabilityEstate;
 
     render(<CapabilityDetails contracts={[contract]} deployments={[]} estate={[estate]} />);
-    expect(screen.getByText(/Serving model:/)).toHaveTextContent("BAAI/bge-m3");
-    fireEvent.click(screen.getByRole("button", { name: "Inspect rag.embedding@1" }));
-    expect(screen.getByRole("region", { name: "Details for rag.embedding@1" })).toHaveTextContent("BAAI/bge-m3");
-    expect(screen.getByRole("region", { name: "Details for rag.embedding@1" })).toHaveTextContent("1234567890abcdef");
+    expect(screen.getByText(/Actief model:/)).toHaveTextContent("BAAI/bge-m3");
+    fireEvent.click(screen.getByRole("button", { name: "Bekijk rag.embedding@1" }));
+    expect(screen.getByRole("region", { name: "Details van rag.embedding@1" })).toHaveTextContent("BAAI/bge-m3");
+    expect(screen.getByRole("region", { name: "Details van rag.embedding@1" })).toHaveTextContent("1234567890abcdef");
   });
 });

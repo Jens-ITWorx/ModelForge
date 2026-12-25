@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import Depends, Header, HTTPException, Request
 
@@ -61,6 +61,7 @@ _NODE_REQUESTS = {
     ("GET", "/api/v1/agent/serving-jobs/next"),
     ("POST", "/api/v1/agent/serving-jobs/{job_id}/complete"),
     ("POST", "/api/v1/agent/serving-jobs/{job_id}/fail"),
+    ("POST", "/api/v1/agent/serving-jobs/{job_id}/chunks"),
     ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancellation"),
     ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancelled"),
     ("POST", "/api/v1/agent/serving-state"),
@@ -69,8 +70,12 @@ _NODE_REQUESTS = {
 _NODE_PARAMETERIZED_REQUESTS = (
     ("POST", re.compile(r"^/api/v1/agent/artifact-jobs/[^/]+/(?:progress|complete|fail)$")),
     ("POST", re.compile(r"^/api/v1/agent/runtime-probes/[^/]+/(?:progress|complete|fail)$")),
-    ("POST", re.compile(r"^/api/v1/agent/serving-jobs/[^/]+/(?:complete|fail|cancellation|cancelled)$")),
+    ("POST", re.compile(r"^/api/v1/agent/serving-jobs/[^/]+/(?:complete|fail|chunks|cancellation|cancelled)$")),
 )
+# Routes whose capability is named in the request body (or is the caller's whole chat scope). The
+# middleware authenticates the credential and its project binding up front; the per-capability check
+# runs once the body is parsed (ServingService.authorize_chat).
+BODY_SCOPED_CAPABILITY: Final = "*"
 _CAPABILITY_REQUIREMENTS = {
     ("POST", "/api/v1/capabilities/assistant.ops@1/invoke"): "assistant.ops@1",
     ("POST", "/api/v1/capabilities/creative.resource@1/allocations"): "creative.resource@1",
@@ -84,6 +89,8 @@ _CAPABILITY_REQUIREMENTS = {
     ("POST", "/api/v1/capabilities/speech.transcription@1/invoke"): "speech.transcription@1",
     ("POST", "/api/v1/capability-experiments/{route_key}/invoke"): "rag.embedding@1",
     ("POST", "/v1/embeddings"): "rag.embedding@1",
+    ("POST", "/v1/chat/completions"): BODY_SCOPED_CAPABILITY,
+    ("GET", "/v1/models"): BODY_SCOPED_CAPABILITY,
 }
 for _capability in (
     "assistant.ops@1",

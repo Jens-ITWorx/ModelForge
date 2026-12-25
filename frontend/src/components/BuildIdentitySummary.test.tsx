@@ -44,10 +44,10 @@ describe("BuildIdentitySummary", () => {
     render(<BuildIdentitySummary web={web} api={api} />);
     fireEvent.click(screen.getByText("Builds gelijk"));
 
-    const provenance = screen.getByRole("region", { name: "Vier-image provenance" });
+    const provenance = screen.getByRole("region", { name: "Herkomst van de vier images" });
     expect(within(provenance).getByText("UNKNOWN", { selector: ".status-chip" })).toBeInTheDocument();
     expect(within(provenance).getByText(api.image_digest!)).toBeInTheDocument();
-    expect(screen.getByText(/publieke versie-API.*release-manifest.*provenancebestand/)).toBeInTheDocument();
+    expect(screen.getByText(/publieke versie-API.*release-manifest.*herkomstbestand/)).toBeInTheDocument();
     expect(screen.getByText("Node Agent-image digest").parentElement).toHaveTextContent("UNKNOWN");
     expect(screen.getByText("Runtime Worker-image digest").parentElement).toHaveTextContent("UNKNOWN");
   });
@@ -61,6 +61,6 @@ describe("BuildIdentitySummary", () => {
     expect(screen.getByText("Schema").parentElement).toHaveTextContent("UNKNOWN");
     expect(screen.getByText("Agentprotocol").parentElement).toHaveTextContent("UNKNOWN");
     expect(screen.getByText("API-image digest (gerapporteerd)").parentElement).toHaveTextContent("UNKNOWN");
-    expect(screen.getByText(/Vier-image provenance/)).toBeInTheDocument();
+    expect(screen.getByText(/Herkomst van de vier images/)).toBeInTheDocument();
   });
 });

@@ -597,3 +597,40 @@ def test_re_enrollment_reuses_the_persisted_node_identity_and_revokes_the_old_cr
         service.authenticate(f"Bearer {original_credential}")
     _credential, authenticated = service.authenticate(f"Bearer {second.node_credential}")
     assert authenticated.id == original_node_id
+
+
+def test_routine_authentication_writes_last_used_at_at_most_once_a_minute(
+    session: Session,
+) -> None:
+    service = NodeAgentService(session, settings())
+    _, response = enroll(service)
+    bearer = f"Bearer {response.node_credential}"
+    credential, _ = service.authenticate(bearer)
+    first = credential.last_used_at
+    assert first is not None
+    session.commit()
+
+    credential, _ = service.authenticate(bearer)
+    assert credential.last_used_at is not None
+    assert credential.last_used_at.replace(tzinfo=UTC) == first.replace(tzinfo=UTC)
+    assert credential not in session.dirty
+
+    stale = datetime.now(UTC) - timedelta(seconds=61)
+    credential.last_used_at = stale
+    session.commit()
+    credential, _ = service.authenticate(bearer)
+    assert credential.last_used_at is not None
+    assert credential.last_used_at.replace(tzinfo=UTC) > stale.replace(tzinfo=UTC)
+
+
+def test_a_revoked_credential_is_refused_even_when_its_last_use_is_recent(
+    session: Session,
+) -> None:
+    service = NodeAgentService(session, settings())
+    _, response = enroll(service)
+    bearer = f"Bearer {response.node_credential}"
+    credential, _ = service.authenticate(bearer)
+    credential.revoked_at = datetime.now(UTC)
+    session.commit()
+    with pytest.raises(AgentAuthenticationError, match="revoked"):
+        service.authenticate(bearer)

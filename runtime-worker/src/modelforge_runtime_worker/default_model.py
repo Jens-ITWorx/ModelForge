@@ -101,6 +101,8 @@ class OllamaDefaultModel:
         self._resident_bytes: int | None = None
         self._origin: str | None = None
         self._opener = build_opener(ProxyHandler({}), _NoRedirect())
+        self._in_tick = False
+        self._tick_tags: list[Any] | None = None
 
     @property
     def enabled(self) -> bool:
@@ -127,7 +129,13 @@ class OllamaDefaultModel:
         return value
 
     def _entry(self, path: str, name: str) -> dict[str, Any] | None:
-        models = self._request(path).get("models", [])
+        if path == "/api/tags" and self._tick_tags is not None:
+            models = self._tick_tags
+        else:
+            models = self._request(path).get("models", [])
+            if path == "/api/tags" and self._in_tick:
+                # The stored models do not change within one check; ask Ollama once.
+                self._tick_tags = models
         return next(
             (item for item in models if isinstance(item, dict) and item.get("name") == name), None
         )
@@ -186,6 +194,13 @@ class OllamaDefaultModel:
         if not self.enabled or self._clock() < self._next_check:
             return
         self._next_check = self._clock() + self.check_seconds
+        self._in_tick, self._tick_tags = True, None
+        try:
+            self._check()
+        finally:
+            self._in_tick, self._tick_tags = False, None
+
+    def _check(self) -> None:
         try:
             free = int(self._sample()["free_vram_bytes"])
             host_free = self._host_sample() if self.restore_host_available_bytes else None

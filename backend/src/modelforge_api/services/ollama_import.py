@@ -31,6 +31,23 @@ from modelforge_api.persistence.models import (
 from modelforge_api.services.audit import AuditWriter
 from modelforge_api.services.registry import RegistryConflict
 
+_PRIMARY_WEIGHT_MEDIA = "application/vnd.ollama.image.model"
+#: Extra GGUF weight layers beside the primary weight: a vision projector or a speculative-decoding
+#: draft model. They are registered as weights, never as metadata.
+_EXTRA_WEIGHT_MEDIA = frozenset(
+    {"application/vnd.ollama.image.projector", "application/vnd.ollama.image.draft"}
+)
+_METADATA_MEDIA = frozenset(
+    {
+        "application/vnd.docker.container.image.v1+json",
+        "application/vnd.ollama.image.template",
+        "application/vnd.ollama.image.params",
+        "application/vnd.ollama.image.system",
+        "application/vnd.ollama.image.license",
+        "application/vnd.ollama.image.messages",
+    }
+)
+
 
 class LocalOllamaImport(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -112,21 +129,19 @@ class OllamaImportService:
         ):
             raise RegistryConflict("duplicate local artifact identities")
         weights = [item for item in receipt.files if item.artifact_type == "weights"]
-        if (
-            len(weights) != 1
-            or weights[0].filename != "model.gguf"
-            or weights[0].serialization_format != "gguf"
-        ):
+        primary = [item for item in weights if item.filename == "model.gguf"]
+        if len(primary) != 1 or any(item.serialization_format != "gguf" for item in weights):
             raise RegistryConflict("one exact GGUF weight artifact is required")
+        weight = primary[0]
         for item in receipt.files:
             path = _confined_file(self.root, relative + "/" + item.filename)
             if _file_digest(path) != (item.sha256, item.size_bytes):
                 raise RegistryConflict("local artifact verification failed")
-            if item.filename == "model.gguf":
+            if item.artifact_type == "weights":
                 with path.open("rb") as handle:
                     if handle.read(4) != b"GGUF":
                         raise RegistryConflict("local weight format is not GGUF")
-            elif item.artifact_type != "configuration":
+            elif item.artifact_type != "configuration" or item.serialization_format == "gguf":
                 raise RegistryConflict("local metadata type is invalid")
         manifest_file = next(
             (item for item in receipt.files if item.filename == "ollama-manifest.json"), None
@@ -141,8 +156,10 @@ class OllamaImportService:
             _confined_file(self.root, relative + "/ollama-manifest.json").read_bytes()
         )
         layers = [manifest["config"], *manifest["layers"]]
+        # Classification per layer: the receipt must name every weight layer as GGUF weights and
+        # every metadata layer as metadata, so a weight file cannot pass as configuration.
         actual_layers = {
-            (item.sha256, item.size_bytes)
+            (item.sha256, item.size_bytes, item.artifact_type, item.filename == "model.gguf")
             for item in receipt.files
             if item.filename != "ollama-manifest.json"
         }
@@ -150,26 +167,22 @@ class OllamaImportService:
         for layer in layers:
             media = layer.get("mediaType", "")
             digest = layer.get("digest", "")
-            if media not in {
-                "application/vnd.docker.container.image.v1+json",
-                "application/vnd.ollama.image.model",
-                "application/vnd.ollama.image.template",
-                "application/vnd.ollama.image.params",
-                "application/vnd.ollama.image.system",
-                "application/vnd.ollama.image.license",
-                "application/vnd.ollama.image.messages",
-            } or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            if media == _PRIMARY_WEIGHT_MEDIA:
+                kind, is_primary = "weights", True
+            elif media in _EXTRA_WEIGHT_MEDIA:
+                kind, is_primary = "weights", False
+            elif media in _METADATA_MEDIA:
+                kind, is_primary = "configuration", False
+            else:
                 raise RegistryConflict("unrecognized local Ollama layer")
-            expected_layers.add((digest.removeprefix("sha256:"), layer.get("size")))
-        model_layers = [
-            layer
-            for layer in layers
-            if layer.get("mediaType") == "application/vnd.ollama.image.model"
-        ]
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                raise RegistryConflict("unrecognized local Ollama layer")
+            expected_layers.add((digest.removeprefix("sha256:"), layer.get("size"), kind, is_primary))
+        model_layers = [layer for layer in layers if layer.get("mediaType") == _PRIMARY_WEIGHT_MEDIA]
         if (
             expected_layers != actual_layers
             or len(model_layers) != 1
-            or model_layers[0]["digest"] != "sha256:" + weights[0].sha256
+            or model_layers[0]["digest"] != "sha256:" + weight.sha256
         ):
             raise RegistryConflict("manifest does not match the complete staged artifact set")
         source = "ollama-library/" + receipt.source_tag.split(":", 1)[0]
@@ -209,7 +222,7 @@ class OllamaImportService:
             )
             if not existing or set(existing.selected_paths) != set(names):
                 raise RegistryConflict("existing local revision differs from the staging receipt")
-            return self._result(model, revision, existing, receipt, weights[0])
+            return self._result(model, revision, existing, receipt, weight)
         revision = ModelRevision(
             model_id=model.id,
             upstream_revision=receipt.source_tag,
@@ -301,13 +314,14 @@ class OllamaImportService:
             str(artifact_set.id),
             {
                 "manifest_digest": request.manifest_digest,
-                "weight_sha256": weights[0].sha256,
+                "weight_sha256": weight.sha256,
+                "extra_weight_count": len(weights) - 1,
                 "file_count": len(names),
                 "production": False,
             },
         )
         self.session.commit()
-        return self._result(model, revision, artifact_set, receipt, weights[0])
+        return self._result(model, revision, artifact_set, receipt, weight)
 
     @staticmethod
     def _result(

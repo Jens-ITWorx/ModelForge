@@ -32,6 +32,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
+    # One INFO line per heartbeat, telemetry and poll request is noise; failures are logged by
+    # the agent itself with the status, method and path.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         asyncio.run(run_agent(preflight_only=args.preflight))
     except AgentStartupError as exc:

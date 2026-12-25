@@ -23,12 +23,12 @@ beforeEach(() => {
 afterEach(() => { cleanup(); clearOperatorCredential(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function open(role: "viewer" | "operator" = "operator") {
   render(<SelectedModelComparisonsPanel project={project} role={role} />);
-  await waitFor(() => expect(screen.queryByText("Loading comparison choices…")).not.toBeInTheDocument());
-  fireEvent.change(screen.getByLabelText("Comparison capability"), { target: { value: "binding" } });
-  await screen.findByText("No comparison intents for this requirement.");
+  await waitFor(() => expect(screen.queryByText("Keuzes voor de vergelijking laden…")).not.toBeInTheDocument());
+  fireEvent.change(screen.getByLabelText("Vergelijkingscapaciteit"), { target: { value: "binding" } });
+  await screen.findByText("Geen vergelijkingsintenties voor deze vereiste.");
 }
 function fill() {
-  for (const [label, value] of [["Designated project consumer", "client"], ["Project evaluation suite", "suite-revision"], ["Candidate experiment", "route"], ["Current index reference", "current-index"], ["Candidate index reference", "candidate-index"], ["Corpus SHA-256", "a".repeat(64)], ["Retrieval configuration SHA-256", "b".repeat(64)]]) {
+  for (const [label, value] of [["Aangewezen projectconsument", "client"], ["Evaluatieset van het project", "suite-revision"], ["Kandidaat-experiment", "route"], ["Huidige indexverwijzing", "current-index"], ["Kandidaat-indexverwijzing", "candidate-index"], ["Corpus-SHA-256", "a".repeat(64)], ["Retrievalconfiguratie-SHA-256", "b".repeat(64)]]) {
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   }
 }
@@ -36,36 +36,36 @@ it("uses named project choices and preserves idempotency across uncertain retrie
   const create = vi.spyOn(api, "createSelectedComparison").mockRejectedValueOnce(new Error("Network unavailable")).mockResolvedValue(record);
   await open(); fill();
   expect(screen.queryByRole("option", { name: /Other project suite/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Save comparison intent" }));
+  fireEvent.click(screen.getByRole("button", { name: "Vergelijkingsintentie opslaan" }));
   await screen.findByRole("alert");
   const body = create.mock.calls[0][0];
   expect(body).toMatchObject({ project_binding_id: "binding", consumer_client_id: "client", current_deployment_id: "stable", candidate_deployment_id: "candidate", candidate_route_id: "route", corpus_sha256: "a".repeat(64) });
-  fireEvent.click(screen.getByRole("button", { name: "Save comparison intent" }));
+  fireEvent.click(screen.getByRole("button", { name: "Vergelijkingsintentie opslaan" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
   expect(create.mock.calls[1][0].idempotency_key).toBe(body.idempotency_key);
-  await screen.findByText(/Comparison intent saved/);
+  await screen.findByText(/Vergelijkingsintentie opgeslagen/);
 });
 it("shows actual progress and distinguishes requested cancellation from acknowledgement", async () => {
   const cancel = vi.spyOn(api, "cancelSelectedComparison").mockResolvedValue({ ...record, status: "cancel_requested" });
   await open();
   vi.mocked(api.selectedComparisons).mockResolvedValue({ items: [record], total: 1 });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh comparisons" }));
-  await screen.findByText("Current: 1/2 cases · Candidate: 0/2 cases");
+  fireEvent.click(screen.getByRole("button", { name: "Vergelijkingen vernieuwen" }));
+  await screen.findByText("Huidig: 1/2 cases · Kandidaat: 0/2 cases");
   vi.mocked(api.selectedComparisons).mockResolvedValue({ items: [{ ...record, status: "cancel_requested" }], total: 1 });
-  fireEvent.click(screen.getByRole("button", { name: "Request cancellation" }));
-  await screen.findByText(/consumer acknowledgement is still pending/);
+  fireEvent.click(screen.getByRole("button", { name: "Annulering aanvragen" }));
+  await screen.findByText(/bevestiging van de consument is nog in behandeling/);
   expect(cancel).toHaveBeenCalledWith("comparison", 4);
 });
 it("renews request identity on edits and works on private HTTP without randomUUID", async () => {
   vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
   const create = vi.spyOn(api, "createSelectedComparison").mockRejectedValue(new Error("Try again"));
   await open(); fill();
-  fireEvent.click(screen.getByRole("button", { name: "Save comparison intent" }));
+  fireEvent.click(screen.getByRole("button", { name: "Vergelijkingsintentie opslaan" }));
   await screen.findByRole("alert");
   const first = create.mock.calls[0][0].idempotency_key;
   expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  fireEvent.change(screen.getByLabelText("Candidate index reference"), { target: { value: "different-index" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save comparison intent" }));
+  fireEvent.change(screen.getByLabelText("Kandidaat-indexverwijzing"), { target: { value: "different-index" } });
+  fireEvent.click(screen.getByRole("button", { name: "Vergelijkingsintentie opslaan" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
   expect(create.mock.calls[1][0].idempotency_key).not.toBe(first);
 });
@@ -74,25 +74,25 @@ it("explains the recorded outcome and critical regressions without claiming prom
   vi.mocked(api.selectedComparisons).mockResolvedValue({ items: [{ ...record, status: "completed", evaluation_summary: {
     comparability: "comparable", eligibility: "not_eligible", metric_deltas: { recall_at_10: 0.1 }, critical_regressions: 1,
   } }], total: 1 });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh comparisons" }));
-  await screen.findByText("Outcome: not eligible · comparable");
-  expect(screen.getByText("Critical regressions: 1")).toBeInTheDocument();
-  expect(screen.getByText("recall at 10: +0.1000")).toBeInTheDocument();
-  expect(screen.getByText("This recorded outcome does not replace or promote the current model.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Vergelijkingen vernieuwen" }));
+  await screen.findByText("Uitkomst: niet geschikt · vergelijkbaar");
+  expect(screen.getByText("Kritieke regressies: 1")).toBeInTheDocument();
+  expect(screen.getByText("recall at 10: +0,1000")).toBeInTheDocument();
+  expect(screen.getByText("Deze geregistreerde uitkomst vervangt of promoveert het huidige model niet.")).toBeInTheDocument();
 });
 
 it("keeps viewers read-only", async () => {
   await open("viewer");
-  expect(screen.getByText("Read-only comparison history.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Save comparison intent" })).not.toBeInTheDocument();
+  expect(screen.getByText("Vergelijkingsgeschiedenis (alleen lezen).")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Vergelijkingsintentie opslaan" })).not.toBeInTheDocument();
 });
 it("discards prior project history responses after a project change", async () => {
   let resolve!: (value: { items: SelectedComparison[]; total: number }) => void;
   vi.mocked(api.selectedComparisons).mockReturnValue(new Promise((done) => { resolve = done; }));
   const view = render(<SelectedModelComparisonsPanel project={project} role="viewer" />);
-  fireEvent.change(screen.getByLabelText("Comparison capability"), { target: { value: "binding" } });
+  fireEvent.change(screen.getByLabelText("Vergelijkingscapaciteit"), { target: { value: "binding" } });
   view.rerender(<SelectedModelComparisonsPanel project={{ ...project, id: "other-project", requirements: [] }} role="viewer" />);
   await act(async () => resolve({ items: [record], total: 1 }));
-  expect(screen.queryByText("Current: 1/2 cases · Candidate: 0/2 cases")).not.toBeInTheDocument();
-  expect(screen.getByText(/No active embedding requirement/)).toBeInTheDocument();
+  expect(screen.queryByText("Huidig: 1/2 cases · Kandidaat: 0/2 cases")).not.toBeInTheDocument();
+  expect(screen.getByText(/geen actieve embeddingvereiste/)).toBeInTheDocument();
 });

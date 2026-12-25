@@ -490,3 +490,40 @@ def test_a_failing_demand_source_leaves_the_keeper_on_its_memory_rules(
     clock.now += 30
     model.tick()
     assert ollama.sent == [{"model": "gemma4:12b", "keep_alive": -1, "options": {"num_ctx": 8192}}]
+
+
+def test_one_check_asks_ollama_for_its_stored_models_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ollama = FakeOllama(resident=[], stored={"gemma4:12b": 8 * GIB})
+    paths: list[str] = []
+    original = ollama.request
+
+    def counting(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        paths.append(path)
+        return original(path, payload)
+
+    clock = Clock()
+    model = keeper(monkeypatch, ollama, [16 * GIB], clock)
+    monkeypatch.setattr(model, "_request", counting)
+    model.tick()
+    assert paths.count("/api/tags") == 1
+    clock.now += 30
+    model.tick()
+    assert paths.count("/api/tags") == 2
+
+
+def test_an_empty_default_model_disables_the_keeper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose passes an unset model as an empty string; that must disable the keeper, not crash."""
+    from modelforge_runtime_worker.settings import RuntimeWorkerSettings
+
+    monkeypatch.setenv("MODELFORGE_RUNTIME_WORKER_OLLAMA_DEFAULT_MODEL", "")
+    settings = RuntimeWorkerSettings(_env_file=None)
+    assert settings.ollama_default_model is None
+    keeper = OllamaDefaultModel(
+        settings.ollama_default_model,
+        num_ctx=8192,
+        check_seconds=30,
+        yield_free_bytes=0,
+        restore_headroom_bytes=0,
+        restore_stable_checks=1,
+    )
+    assert keeper.enabled is False

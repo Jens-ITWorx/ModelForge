@@ -751,3 +751,141 @@ def test_transport_reads_the_demand_route_with_the_node_credential() -> None:
     assert transport.external_creative_demand("node-secret") == {"queued": 1, "granted": 0}
     assert seen[0].url.path == "/api/v1/agent/external-creative/demand"
     assert seen[0].headers["authorization"] == "Bearer node-secret"
+
+
+class FakeIdleTransport(FakeTransport):
+    """A control plane with no serving jobs, recording what the idle worker sends."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.state_reports: list[dict[str, Any]] = []
+        self.probe_polls = 0
+
+    def report_serving_state(self, _credential: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.state_reports.append(payload)
+        return {"desired_operation": "none"}
+
+    def next_serving_job(self, _credential: str, wait_seconds: float = 0.0) -> None:
+        return None
+
+    def next_probe(self, credential: str) -> dict[str, Any] | None:
+        self.probe_polls += 1
+        return super().next_probe(credential)
+
+
+def test_idle_worker_sends_unchanged_serving_state_only_as_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import modelforge_runtime_worker.worker as worker_module
+
+    now = [100.0]
+    monkeypatch.setattr(worker_module, "_idle_clock", lambda: now[0])
+    transport = FakeIdleTransport()
+    worker = RuntimeWorker(make_settings(tmp_path), transport)
+
+    for _ in range(5):
+        assert worker.run_once() is False
+        now[0] += 1
+    assert len(transport.state_reports) == 1
+
+    now[0] += worker.settings.serving_state_heartbeat_seconds
+    worker.run_once()
+    assert len(transport.state_reports) == 2
+
+    worker.serving.generation += 1
+    worker.run_once()
+    assert len(transport.state_reports) == 3
+    assert transport.state_reports[-1]["generation"] == worker.serving.generation
+
+
+def test_failed_serving_state_report_is_retried_on_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import modelforge_runtime_worker.worker as worker_module
+
+    monkeypatch.setattr(worker_module, "_idle_clock", lambda: 100.0)
+    transport = FakeIdleTransport()
+    calls = {"count": 0}
+    original = transport.report_serving_state
+
+    def flaky(credential: str, payload: dict[str, Any]) -> dict[str, Any]:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise httpx.ConnectError("control plane unavailable")
+        return original(credential, payload)
+
+    monkeypatch.setattr(transport, "report_serving_state", flaky)
+    worker = RuntimeWorker(make_settings(tmp_path), transport)
+    with pytest.raises(httpx.ConnectError):
+        worker.run_once()
+    worker.run_once()
+    assert len(transport.state_reports) == 1
+
+
+def test_idle_worker_asks_for_runtime_probes_once_per_poll_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import modelforge_runtime_worker.worker as worker_module
+
+    now = [100.0]
+    monkeypatch.setattr(worker_module, "_idle_clock", lambda: now[0])
+    transport = FakeIdleTransport()
+    worker = RuntimeWorker(make_settings(tmp_path), transport)
+
+    worker.run_once()
+    now[0] += worker.settings.poll_interval_seconds - 1
+    worker.run_once()
+    assert transport.probe_polls == 1
+    now[0] += 1
+    worker.run_once()
+    assert transport.probe_polls == 2
+
+
+def test_worker_defaults_keep_idle_round_trips_low() -> None:
+    settings = RuntimeWorkerSettings()
+    assert settings.serving_long_poll_seconds == 5.0
+    assert settings.poll_interval_seconds >= 10
+    assert settings.serving_state_heartbeat_seconds <= 15
+
+
+def test_gpu_sample_does_not_import_torch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from modelforge_runtime_worker.probe import gpu_sample
+
+    class Memory:
+        used, free = 1, 2
+
+    class Utilization:
+        gpu = 0
+
+    fake = types.SimpleNamespace(
+        nvmlInit=lambda: None,
+        nvmlShutdown=lambda: None,
+        nvmlDeviceGetHandleByIndex=lambda _index: object(),
+        nvmlDeviceGetMemoryInfo=lambda _handle: Memory(),
+        nvmlDeviceGetUtilizationRates=lambda _handle: Utilization(),
+        nvmlDeviceGetComputeRunningProcesses=lambda _handle: [],
+        nvmlDeviceGetUUID=lambda _handle: "GPU-0",
+        nvmlDeviceGetName=lambda _handle: "test",
+        nvmlDeviceGetTemperature=lambda _handle, _sensor: 30,
+        nvmlDeviceGetPowerUsage=lambda _handle: 7000,
+        NVML_TEMPERATURE_GPU=0,
+    )
+    monkeypatch.setitem(sys.modules, "pynvml", fake)
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+
+    class NoTorch:
+        def find_spec(self, name: str, *_args: Any) -> None:
+            if name == "torch":
+                raise AssertionError("gpu_sample must not import torch")
+
+    finder = NoTorch()
+    sys.meta_path.insert(0, finder)
+    try:
+        sample = gpu_sample()
+    finally:
+        sys.meta_path.remove(finder)
+    assert sample["process_used_vram_bytes"] == 0
+    assert "torch" not in sys.modules

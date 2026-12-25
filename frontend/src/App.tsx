@@ -1,10 +1,12 @@
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
+import { Tick, motionAllowed } from "./lib/motion";
 import {
-  ArrowRight, Boxes, Command, FolderKanban, Menu, Monitor, Moon, PanelLeftClose,
-  PanelLeftOpen, ServerCog, ShieldCheck, Sun, X,
+  ArrowRight, Contrast, Menu, Monitor, Moon, Pause, Play, Search, ShieldCheck, Sun, X,
 } from "lucide-react";
 
 import { AdvancedHub } from "./components/AdvancedHub";
+import { BrandMark } from "./components/BrandMark";
 import { CapabilityWorkspace } from "./components/CapabilityWorkspace";
 import { CommandCenter } from "./components/CommandCenter";
 import { CommandPalette } from "./components/CommandPalette";
@@ -18,7 +20,8 @@ import {
   setOperatorCredential, type OperatorIdentity, type PublicHealth, type PublicRelease,
 } from "./lib/api";
 import { useVisiblePolling } from "./lib/useVisiblePolling";
-import { environmentLabel } from "./lib/user-language";
+import { environmentLabel, userErrorMessage } from "./lib/user-language";
+import { formatDateTime, formatGiB, formatTime } from "./lib/format";
 import { buildStamp } from "virtual:modelforge-build-provenance";
 import { navigation, navigationGroups, type RouteKey } from "./navigation";
 import { BuildIdentitySummary } from "./components/BuildIdentitySummary";
@@ -42,20 +45,33 @@ const ConfigurationWorkspace = lazy(() => import("./components/ConfigurationWork
 const PortfolioWorkspace = lazy(() => import("./components/PortfolioWorkspace").then((module) => ({ default: module.PortfolioWorkspace })));
 
 const THEME_STORAGE_KEY = "modelforge.theme";
-const SIDEBAR_STORAGE_KEY = "modelforge.sidebar-collapsed";
+const MOTION_STORAGE_KEY = "modelforge.motion";
+const CONTRAST_STORAGE_KEY = "modelforge.contrast";
+/** Hardware and routes poll every 10 s; three missed polls make the strip say so. */
+const STALE_AFTER_MS = 30_000;
+
+type SystemState = "rust" | "druk" | "storing" | "onbekend";
+
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const value = window.localStorage.getItem(key);
+    return value === null ? fallback : value === "true";
+  } catch { return fallback; }
+}
+
+function prefersReducedMotion(): boolean {
+  try { return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false; }
+  catch { return false; }
+}
 
 function readStoredTheme(): Theme {
   try {
     const value = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (value === "dark" || value === "light" || value === "system") return value;
   } catch { /* cosmetic preference only */ }
-  return "system";
+  return "dark";
 }
 
-function readSidebarCollapsed(): boolean {
-  try { return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "true"; }
-  catch { return false; }
-}
 
 function readRoute(): string {
   const value = window.location.hash.replace(/^#\/?/, "").trim();
@@ -108,6 +124,16 @@ function LoadingState() {
 
 export default function App() {
   const [route, setRoute] = useState(readRoute);
+  const routeRef = useRef(route);
+  // Page changes cross-fade the content while the strip and sidebar stay put (View Transitions).
+  const applyRoute = useCallback(() => {
+    const next = readRoute();
+    if (next === routeRef.current) return;
+    routeRef.current = next;
+    const doc = document as Document & { startViewTransition?: (update: () => void) => unknown };
+    if (doc.startViewTransition && motionAllowed()) doc.startViewTransition(() => flushSync(() => setRoute(next)));
+    else setRoute(next);
+  }, []);
   const [models, setModels] = useState<ModelSummary[]>([]);
   const [modelTotal, setModelTotal] = useState<number | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -133,8 +159,11 @@ export default function App() {
   const [publicRelease, setPublicRelease] = useState<PublicRelease | null>(null);
   const [theme, setTheme] = useState<Theme>(readStoredTheme);
   const [navOpen, setNavOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [motion, setMotion] = useState(() => readFlag(MOTION_STORAGE_KEY, !prefersReducedMotion()));
+  const [highContrast, setHighContrast] = useState(() => readFlag(CONTRAST_STORAGE_KEY, false));
+  const [stale, setStale] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
   const liveRefreshVersion = useRef<number | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const menuClose = useRef<HTMLButtonElement>(null);
@@ -170,17 +199,17 @@ export default function App() {
       if (budgetResult.status === "fulfilled") setBudgets(budgetResult.value);
       setLastUpdated(new Date());
     } catch (cause) {
-      if (version === operatorSessionVersion()) setError(cause instanceof Error ? cause.message : "ModelForge kon niet worden geladen.");
+      if (version === operatorSessionVersion()) setError(userErrorMessage(cause, "ModelForge kon niet worden geladen."));
     } finally { if (version === operatorSessionVersion()) setLoading(false); }
   }, []);
 
   const navigate = useCallback((key: string, deepLink?: string) => {
     const target = deepLink ?? `#/${key}`;
     window.location.hash = target.startsWith("#") ? target.slice(1) : target;
-    setRoute(readRoute());
+    applyRoute();
     setNavOpen(false);
     setPaletteOpen(false);
-  }, []);
+  }, [applyRoute]);
 
   function lockOperatorSession() {
     loginGeneration.current += 1; loginBusy.current = false; clearOperatorCredential();
@@ -192,28 +221,57 @@ export default function App() {
 
   useEffect(() => () => { loginGeneration.current += 1; clearOperatorCredential(); }, []);
   useEffect(() => {
-    const handle = () => setRoute(readRoute());
+    const handle = () => applyRoute();
     window.addEventListener("hashchange", handle);
     let active = true;
     void api.liveness().then((health) => { if (active) setPublicHealth(health); }, () => { if (active) setPublicHealth(null); });
     void api.version().then((release) => { if (active) setPublicRelease(release); }, () => {});
 
     return () => { active = false; window.removeEventListener("hashchange", handle); };
-  }, []);
+  }, [applyRoute]);
   useEffect(() => { if (operatorUnlocked) void loadPlatform(); }, [operatorUnlocked, loadPlatform]);
   useEffect(() => onOperatorSessionInvalidated(() => { lockOperatorSession(); setError("Je sessie is verlopen. Meld opnieuw aan om verder te gaan."); }), []);
-  useVisiblePolling(() => { void refreshDashboard(); }, 10_000, operatorUnlocked && (activeRoute === "overview" || activeRoute === "nodes"));
+  // The status strip is on every page, so its sources keep polling everywhere: fast where the
+  // live chain is shown, slower elsewhere, but always inside the stale threshold.
+  useVisiblePolling(() => { void refreshDashboard(); }, activeRoute === "overview" || activeRoute === "nodes" ? 10_000 : 20_000, operatorUnlocked);
   useEffect(() => {
     const root = document.documentElement;
     if (theme === "system") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", theme);
     try { window.localStorage.setItem(THEME_STORAGE_KEY, theme); } catch { /* not load-bearing */ }
   }, [theme]);
   useEffect(() => {
-    try { window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarCollapsed)); } catch { /* visual preference only */ }
-  }, [sidebarCollapsed]);
+    document.documentElement.setAttribute("data-motion", motion ? "on" : "off");
+    try { window.localStorage.setItem(MOTION_STORAGE_KEY, String(motion)); } catch { /* visual preference only */ }
+  }, [motion]);
+  useEffect(() => {
+    if (highContrast) document.documentElement.setAttribute("data-contrast", "high"); else document.documentElement.removeAttribute("data-contrast");
+    try { window.localStorage.setItem(CONTRAST_STORAGE_KEY, String(highContrast)); } catch { /* visual preference only */ }
+  }, [highContrast]);
+  // Staleness flips once, 30 s after the last successful refresh, instead of a clock re-rendering the console.
+  useEffect(() => {
+    setStale(false);
+    if (!lastUpdated) return;
+    const remaining = lastUpdated.getTime() + STALE_AFTER_MS - Date.now();
+    if (remaining <= 0) { setStale(true); return; }
+    const timer = window.setTimeout(() => setStale(true), remaining);
+    return () => window.clearTimeout(timer);
+  }, [lastUpdated]);
+  // After unlocking, focus starts at the page title rather than on the document body.
+  useEffect(() => {
+    if (operatorUnlocked) window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(".page-head h1")?.focus({ preventScroll: true });
+    });
+  }, [operatorUnlocked]);
+  // Every screen opens at its own top, not at the scroll position of the previous one.
+  useEffect(() => { document.documentElement.scrollTop = 0; }, [activeRoute]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { setNavOpen(false); setPaletteOpen(false); }
+      if (event.key === "Escape") {
+        const session = document.querySelector<HTMLDetailsElement>(".strip-session[open]");
+        // The session panel is the innermost layer when open: Escape closes only it.
+        if (session) { session.open = false; session.querySelector("summary")?.focus(); event.preventDefault(); return; }
+        setNavOpen(false); setPaletteOpen(false);
+      }
       if (operatorUnlocked && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector('[aria-modal="true"]')) { event.preventDefault(); setPaletteOpen((value) => !value); }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
@@ -242,8 +300,8 @@ export default function App() {
       setDeploymentsLoaded(deploymentResult.status === "fulfilled"); setBudgetsLoaded(budgetResult.status === "fulfilled");
       if (deploymentResult.status === "fulfilled") setDeployments(deploymentResult.value);
       if (budgetResult.status === "fulfilled") setBudgets(budgetResult.value);
-      const failures = [hardwareResult, deploymentResult, budgetResult].filter((item) => item.status === "rejected").length;
-      setPollError(failures ? `${failures} bron${failures === 1 ? "" : "nen"} voor live status zijn tijdelijk niet beschikbaar.` : null);
+      const failed = ([[hardwareResult, "hardware"], [deploymentResult, "routes"], [budgetResult, "GPU-budget"]] as const).filter(([result]) => result.status === "rejected").map(([, name]) => name);
+      setPollError(failed.length ? `Niet bereikbaar: ${failed.join(", ")}.` : null);
     } finally {
       if (liveRefreshVersion.current === version) liveRefreshVersion.current = null;
       if (version === operatorSessionVersion()) setRefreshing(false);
@@ -275,13 +333,26 @@ export default function App() {
       setOperatorCredential(credential, deadline); setOperatorIdentity(identity); setConsoleLocksAt(deadline); setOperatorUnlocked(true);
     } catch (cause) {
       if (generation !== loginGeneration.current) return;
-      clearOperatorCredential(); setError(cause instanceof Error ? cause.message : "Aanmelden is mislukt.");
+      clearOperatorCredential();
+      const status = (cause as { status?: unknown } | null)?.status;
+      setError(status === 401 || status === 403 ? "Wachtwoord of API-key wordt niet aanvaard." : userErrorMessage(cause, "Aanmelden is mislukt."));
     } finally { if (generation === loginGeneration.current) { loginBusy.current = false; setUnlocking(false); } }
   }
 
   if (!operatorUnlocked) return <OperatorSessionLock keyRecovery={keyRecovery} credential={operatorDraft} unlocking={unlocking} error={error} health={publicHealth} theme={theme} onRecovery={() => { lockOperatorSession(); setKeyRecovery((value) => !value); }} onCredential={setOperatorDraft} onSubmit={unlockOperatorSession} onTheme={cycleTheme} />;
 
-  return <div className={sidebarCollapsed ? "shell sidebar-collapsed" : "shell"}>
+  // Last known budgets stay visible through a failed poll; the strip then marks them as stale.
+  const pressure = budgets.length ? budgets.reduce((current, budget) => {
+    const rank = { NORMAL: 0, ELEVATED: 1, HIGH: 2, CRITICAL: 3 } as const;
+    return rank[budget.pressure_state] > rank[current.pressure_state] ? budget : current;
+  }) : null;
+  const freeVram = budgets.length ? budgets.reduce((total, budget) => total + Math.max(0, budget.schedulable_free_vram_bytes), 0) : null;
+  const systemState: SystemState = error || pollError || summaryError || pressure?.pressure_state === "CRITICAL" ? "storing"
+    : !system || stale ? "onbekend"
+    : pressure && pressure.pressure_state !== "NORMAL" ? "druk" : "rust";
+  const systemStateLabel = { rust: "In rust", druk: "Onder druk", storing: "Storing", onbekend: stale ? "Verouderd" : "Laden" }[systemState];
+
+  return <div className="shell" data-system={systemState}>
     <a className="skip-link" href="#workspace-content" onClick={(event) => { event.preventDefault(); document.getElementById("workspace-content")?.focus(); }}>Naar inhoud</a>
     <div className="mobile-bar" inert={navOpen || paletteOpen ? true : undefined}><button ref={menuTrigger} aria-controls="primary-sidebar" onClick={() => setNavOpen(true)} aria-label="Navigatie openen" aria-expanded={navOpen}><Menu size={17} /></button><strong>{routeInfo.label}</strong><ThemeButton theme={theme} onClick={cycleTheme} /></div>
     {navOpen ? <div className="nav-scrim" aria-hidden="true" onClick={() => setNavOpen(false)} /> : null}
@@ -293,22 +364,40 @@ export default function App() {
         if (event.shiftKey && document.activeElement === menuClose.current) { event.preventDefault(); last?.focus(); }
         if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); menuClose.current?.focus(); }
       }}>
-      <div className="brand"><div className="brand-mark"><Boxes size={18} /></div><div className="brand-copy"><strong>ModelForge</strong><span>Modelbeheer</span></div><button className="sidebar-collapse" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={sidebarCollapsed ? "Navigatie uitklappen" : "Navigatie inklappen"} title={sidebarCollapsed ? "Navigatie uitklappen" : "Navigatie inklappen"}>{sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}</button>{navOpen ? <button ref={menuClose} className="theme-toggle sidebar-close" onClick={() => setNavOpen(false)} aria-label="Navigatie sluiten"><X size={15} /></button> : null}</div>
-      <div className="nav-groups">{navigationGroups.map((group) => <div className="nav-group" key={group}><nav aria-label={group}>{navigation.filter((item) => item.group === group).map((item) => <button key={item.key} className={activeNavigationKey === item.key ? "active" : ""} onClick={() => navigate(item.key)} aria-current={activeNavigationKey === item.key ? activeNavigationCurrent : undefined} aria-label={sidebarCollapsed ? item.label : undefined} title={sidebarCollapsed ? item.label : undefined}><item.icon size={16} /><span className="nav-copy"><strong>{item.label}</strong><small>{item.shortDescription}</small></span></button>)}</nav></div>)}</div>
-      <div className="sidebar-footer"><span className={`status-dot ${error || pollError ? "error" : system ? "" : "pending"}`} /><span>{error || pollError ? "Aandacht nodig" : `ModelForge ${system?.version ?? "…"}`}</span></div>
+      <div className="brand"><BrandMark size={26} /><strong className="brand-name">ModelForge</strong>{navOpen ? <button ref={menuClose} className="theme-toggle sidebar-close" onClick={() => setNavOpen(false)} aria-label="Navigatie sluiten"><X size={15} /></button> : null}</div>
+      <div className="nav-groups">{navigationGroups.map((group) => <div className="nav-group" key={group}><nav aria-label={group}>{navigation.filter((item) => item.group === group).map((item) => <button key={item.key} className={activeNavigationKey === item.key ? "active" : ""} onClick={() => navigate(item.key)} aria-current={activeNavigationKey === item.key ? activeNavigationCurrent : undefined} aria-label={item.label} title={item.shortDescription}><item.icon size={16} /><span className="nav-copy"><strong>{item.label}</strong></span></button>)}</nav></div>)}</div>
     </aside>
 
     <main id="workspace-content" tabIndex={-1} inert={navOpen || paletteOpen ? true : undefined}>
-      <div className="workspace-toolbar" role="toolbar" aria-label="Werkbalk"><div className="breadcrumbs"><strong>{routeInfo.label}</strong></div><div className="workspace-actions"><button className="quick-jump" aria-label="Zoeken" onClick={() => setPaletteOpen(true)}><Command size={14} /><span>Zoeken</span><kbd>Ctrl K</kbd></button><button className="session-lock" aria-label="Vergrendelen" onClick={lockOperatorSession}><ShieldCheck size={14} /><span>Vergrendelen</span></button><ThemeButton theme={theme} onClick={cycleTheme} /></div></div>
-      <header className="page-header"><div><h1>{routeInfo.label}</h1><p>{routeInfo.description}</p></div><div className="page-identity"><span className="foundation-badge"><span className={`status-dot ${error || pollError ? "error" : system ? "" : "pending"}`} />{environmentLabel(system?.environment)} · v{system?.version ?? "…"}</span><BuildIdentitySummary web={buildStamp} api={publicRelease} /></div></header>
+      <header className="status-strip">
+        <div className="strip-signals" role="group" aria-label="Systeemstatus">
+          <span className="strip-signal" title={`Bijgewerkt ${lastUpdated ? formatTime(lastUpdated) : "nog niet"}`}>
+            <span className={`status-dot state-${systemState}`} aria-hidden="true" />
+            <span className={`signal-label state-${systemState}`}>{systemStateLabel}</span>
+            <Tick className={pressure && pressure.pressure_state !== "NORMAL" ? "signal-warn" : "signal-quiet"} value={pressure ? `${pressure.pressure_state}:${formatGiB(freeVram)}` : budgetsLoaded ? "none" : "unloaded"}>{pressure ? `GPU ${pressure.pressure_state === "NORMAL" ? "" : `${pressureLabel(pressure.pressure_state).toLowerCase()} · `}${formatGiB(freeVram)} vrij` : budgetsLoaded ? "geen GPU-budget" : "GPU niet geladen"}</Tick>
+            {stale || (pollError && lastUpdated) || !lastUpdated ? <time className="signal-time signal-warn" dateTime={lastUpdated?.toISOString()}>{lastUpdated ? `stand van ${formatTime(lastUpdated)}` : "nog niet bijgewerkt"}</time> : null}
+          </span>
+        </div>
+        <div className="workspace-actions">
+          <button className="quick-jump" aria-label="Zoeken" title="Zoeken (Ctrl K)" onClick={() => setPaletteOpen(true)}><Search size={16} /></button>
+          <button className="strip-toggle" aria-pressed={!motion} aria-label="Beweging pauzeren" title={motion ? "Beweging pauzeren" : "Beweging gepauzeerd: klik om te hervatten"} onClick={() => setMotion((value) => !value)}>{motion ? <Pause size={14} /> : <Play size={14} />}</button>
+          {operatorIdentity ? <details className="strip-session"><summary aria-label="Sessie, weergave en vergrendelen" title={`${operatorIdentity.subject} · ${operatorIdentity.role}`}><span className="session-initial" aria-hidden="true">{operatorIdentity.subject.slice(0, 1).toUpperCase()}</span></summary><div className="strip-session-panel">
+            <dl><div><dt>Aangemeld als</dt><dd>{operatorIdentity.subject}</dd></div><div><dt>Rol</dt><dd>{operatorIdentity.role}</dd></div><div><dt>Vergrendelt om</dt><dd>{consoleLocksAt ? formatTime(consoleLocksAt) : "onbekend"}</dd></div>{operatorIdentity.credential_expires_at ? <div><dt>Toegang geldig tot</dt><dd>{formatDateTime(operatorIdentity.credential_expires_at)}</dd></div> : null}<div><dt>Omgeving</dt><dd>{environmentLabel(system?.environment)} · v{system?.version ?? "…"}</dd></div></dl>
+            <div className="session-display" role="group" aria-label="Weergave"><span className="micro-label">Weergave</span><ThemeButton theme={theme} onClick={cycleTheme} /><button className="strip-toggle" aria-pressed={highContrast} aria-label="Hoog contrast" title="Hoog contrast / presentatiemodus" onClick={() => setHighContrast((value) => !value)}><Contrast size={14} /><span>Contrast</span></button></div>
+            <BuildIdentitySummary web={buildStamp} api={publicRelease} />
+            <button className="session-lock" aria-label="Vergrendelen" onClick={lockOperatorSession}><ShieldCheck size={14} /><span>Vergrendelen</span></button>
+          </div></details> : <button className="session-lock" aria-label="Vergrendelen" onClick={lockOperatorSession}><ShieldCheck size={14} /></button>}
+        </div>
+      </header>
+      {/* The overview opens with its own statement, so its title stays for assistive technology only. */}
+      <div className={activeRoute === "overview" ? "page-head visually-hidden" : "page-head"}><h1 title={routeInfo.description} tabIndex={-1}>{routeInfo.label}</h1></div>
 
-      {operatorIdentity ? <details className="operator-session-summary"><summary>Sessie & rechten</summary><span><strong>{operatorIdentity.subject}</strong> · {operatorIdentity.role}</span><span>Vergrendelt om {consoleLocksAt ? new Date(consoleLocksAt).toLocaleTimeString() : "onbekend"}</span>{operatorIdentity.credential_expires_at ? <span>Toegang geldig tot {new Date(operatorIdentity.credential_expires_at).toLocaleString()}</span> : null}</details> : null}
       {error ? <div className="error-banner" role="alert"><strong>ModelForge kon deze actie niet voltooien</strong><span>{error}</span><button onClick={() => void loadPlatform()}>Opnieuw proberen</button></div> : null}
-      {pollError ? <div className="error-banner" role="status"><strong>Live status mogelijk verouderd</strong><span>{pollError} De laatst bekende gegevens blijven zichtbaar.</span></div> : null}
+      {pollError ? <div className="error-banner warn" role="status"><strong>Live status mogelijk verouderd</strong><span>{pollError} De laatst bekende gegevens blijven zichtbaar.</span></div> : null}
       {loading ? <LoadingState /> : null}
 
       <WorkspaceLoadBoundary key={`${route}:${operatorSessionVersion()}`} workspaceName={routeInfo.label}>
-        {!loading && system && activeRoute === "overview" ? <CommandCenter canCreateProject={operatorIdentity?.role === "admin" || operatorIdentity?.role === "operator"} modelTotal={modelTotal} system={system} models={models} projects={projects} integrations={projectIntegrations} hardware={hardware} deployments={deployments} budgets={budgets} deploymentsLoaded={deploymentsLoaded} budgetsLoaded={budgetsLoaded} pollError={pollError} lastUpdated={lastUpdated} refreshing={refreshing} onRefresh={refreshDashboard} onNavigate={(key, path) => navigate(key, path)} /> : null}
+        {!loading && system && activeRoute === "overview" ? <CommandCenter canCreateProject={operatorIdentity?.role === "admin" || operatorIdentity?.role === "operator"} modelTotal={modelTotal} models={models} hardware={hardware} deployments={deployments} budgets={budgets} deploymentsLoaded={deploymentsLoaded} budgetsLoaded={budgetsLoaded} lastUpdated={lastUpdated} refreshing={refreshing} onRefresh={refreshDashboard} onNavigate={(key, path) => navigate(key, path)} onSummaryError={setSummaryError} /> : null}
         {!loading && activeRoute === "projects" ? <ProjectFirstWorkspace role={operatorIdentity?.role ?? "viewer"} selectedProjectKey={selectedProjectKey} selectedChangeId={selectedChangeId} onNavigate={navigate} /> : null}
         {!loading && activeRoute === "models" ? <><ModelsRegistry /><SharedOllamaPanel /></> : null}
         {!loading && activeRoute === "discover" ? <DiscoverWorkspace /> : null}
@@ -331,46 +420,18 @@ export default function App() {
   </div>;
 }
 
-type EntryStage = "projects" | "models" | "runtime";
-
-const entryStages: ReadonlyArray<{
-  key: EntryStage;
-  label: string;
-  copy: string;
-  icon: typeof FolderKanban;
-}> = [
-  {
-    key: "projects",
-    label: "Projecten",
-    copy: "Breng elke AI-taak samen met het project dat erop vertrouwt.",
-    icon: FolderKanban,
-  },
-  {
-    key: "models",
-    label: "Modellen",
-    copy: "Vergelijk een kandidaat met de stabiele, traceerbare identiteit.",
-    icon: Boxes,
-  },
-  {
-    key: "runtime",
-    label: "Runtime",
-    copy: "Zie waar capaciteit beschikbaar is en verifieer echte projectrequests.",
-    icon: ServerCog,
-  },
-];
-
 function OperatorSessionLock({ keyRecovery, onRecovery, credential, unlocking, error, health, theme, onCredential, onSubmit, onTheme }: {
   keyRecovery: boolean; onRecovery: () => void; credential: string; unlocking: boolean; error: string | null;
   health: PublicHealth | null | undefined; theme: Theme; onCredential: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void; onTheme: () => void;
 }) {
-  const [activeStage, setActiveStage] = useState<EntryStage>("projects");
-  const active = entryStages.find((stage) => stage.key === activeStage) ?? entryStages[0]!;
-  const availability = health?.status === "healthy" ? "Control plane bereikbaar"
-    : health ? "Control plane reageert" : health === null ? "Control plane niet bereikbaar" : "Verbinding controleren…";
+  // The liveness endpoint answers "ok"; "healthy" is the vocabulary of the readiness endpoint.
+  const serverLive = health?.status === "ok";
+  const availability = serverLive ? "ModelForge-server bereikbaar"
+    : health ? "ModelForge-server reageert" : health === null ? "ModelForge-server niet bereikbaar" : "Verbinding controleren…";
 
   return <main className="operator-entry-shell">
-    <div className="operator-entry-brand"><div className="brand-mark"><Boxes size={20} /></div><span>ModelForge</span><ThemeButton theme={theme} onClick={onTheme} /></div>
+    <div className="operator-entry-brand"><BrandMark size={30} /><strong className="brand-name">ModelForge</strong><ThemeButton theme={theme} onClick={onTheme} /></div>
     <section className="operator-signin-panel" aria-labelledby="operator-lock-title">
       <div className="operator-signin-heading"><h1 id="operator-lock-title">Aanmelden</h1><p>Open je lokale ModelForge-console.</p></div>
       <form onSubmit={onSubmit}>
@@ -381,24 +442,26 @@ function OperatorSessionLock({ keyRecovery, onRecovery, credential, unlocking, e
       <button className="operator-alternate-login" type="button" onClick={onRecovery}>{keyRecovery ? "Inloggen met wachtwoord" : "Inloggen met API-key"}</button>
       {error ? <div className="error-banner" role="alert"><strong>Aanmelden mislukt</strong><span>{error}</span></div> : null}
       <p className="operator-session-note"><ShieldCheck aria-hidden="true" size={16} />Je toegangsgegevens blijven alleen in dit browservenster.</p>
-      <span role="status" className="operator-availability"><span className={`status-dot ${health?.status === "healthy" ? "" : health === null ? "error" : "pending"}`} />{availability}</span>
+      <span role="status" className="operator-availability"><span className={`status-dot ${serverLive ? "" : health === null ? "error" : "pending"}`} />{availability}</span>
     </section>
-    <section className="operator-entry-story" aria-labelledby="project-flow-heading">
-      <div className="operator-entry-copy"><h2 id="project-flow-heading">Van project<br />naar <em>runtime.</em></h2><p>Volg de AI-taak van een project tot het model dat de aanvraag uitvoert.</p></div>
-      <section className="project-flow-illustration" aria-label="Hoe ModelForge projecten met modellen en runtime verbindt">
-        <div className="project-flow-controls" role="group" aria-label="Bekijk een stap in de projectflow">
-          {entryStages.map((stage) => {
-            const Icon = stage.icon;
-            const isActive = stage.key === activeStage;
-            return <button type="button" key={stage.key} className={isActive ? "active" : ""} aria-pressed={isActive} onClick={() => setActiveStage(stage.key)}>
-              <span className="project-flow-icon"><Icon size={18} /></span><span><strong>{stage.label}</strong><small>{stage.key === "projects" ? "werk en AI-taken" : stage.key === "models" ? "huidig en kandidaat" : "capaciteit en bewijs"}</small></span>{stage.key !== "runtime" ? <ArrowRight className="project-flow-arrow" size={16} aria-hidden="true" /> : null}
-            </button>;
-          })}
-        </div>
-        <div className="project-flow-caption" aria-live="polite"><strong>{active.label}</strong><p>{active.copy}</p></div>
-      </section>
+    <section className="operator-entry-story" aria-labelledby="entry-story-heading">
+      {/* One pour on arrival: metal runs into the casting half of the mark. */}
+      <svg className="entry-pour" viewBox="0 0 320 250" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="entry-heat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--heat-low)" /><stop offset=".45" stopColor="var(--heat)" /><stop offset="1" stopColor="var(--heat-high)" /></linearGradient>
+          <clipPath id="entry-cast"><path d="M300 235V15h-66l-66 110v94l68-112v128z" /></clipPath>
+        </defs>
+        <path className="pour-model" d="M20 235V15h66l66 110v94L84 107v128z" />
+        <path className="pour-mould" d="M300 235V15h-66l-66 110v94l68-112v128z" />
+        <g clipPath="url(#entry-cast)"><rect className="pour-metal" x="160" y="15" width="145" height="222" fill="url(#entry-heat)" /></g>
+      </svg>
+      <div className="operator-entry-copy"><h2 id="entry-story-heading">Elk project op het juiste model</h2><p>Zie welk model elke AI-taak uitvoert, waar het draait en welke schakel nog ontbreekt.</p></div>
     </section>
   </main>;
+}
+
+function pressureLabel(value: SchedulerBudget["pressure_state"]): string {
+  return { NORMAL: "normaal", ELEVATED: "verhoogd", HIGH: "hoog", CRITICAL: "kritiek" }[value];
 }
 
 function ThemeButton({ theme, onClick }: { theme: Theme; onClick: () => void }) {

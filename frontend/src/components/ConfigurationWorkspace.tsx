@@ -10,11 +10,13 @@ import { configurationSourceText, configurationValidationText } from "./configur
 type SensitivityFilter = "all" | ConfigurationSetting["sensitivity"];
 
 function displayValue(setting: ConfigurationSetting): string {
-  if (setting.sensitivity === "secret") return setting.configured ? "Configured · value hidden" : "Not configured";
-  if (setting.value === null) return setting.configured ? "Configured · value unavailable" : "Not configured";
-  if (typeof setting.value === "boolean") return setting.value ? "true" : "false";
+  if (setting.sensitivity === "secret") return setting.configured ? "Geconfigureerd · waarde verborgen" : "Niet geconfigureerd";
+  if (setting.value === null) return setting.configured ? "Geconfigureerd · waarde niet beschikbaar" : "Niet geconfigureerd";
+  if (typeof setting.value === "boolean") return setting.value ? "waar" : "onwaar";
   return String(setting.value);
 }
+
+const sensitivityLabels: Record<ConfigurationSetting["sensitivity"], string> = { public: "openbaar", internal: "intern", secret: "geheim" };
 
 function chipClass(value: string): string {
   return value.toLowerCase().replaceAll("_", "-");
@@ -34,7 +36,7 @@ export function ConfigurationWorkspace({ role = "admin", currentSubject }: { rol
     setLoading(true);
     setError(null);
     try { setCatalog(await api.configurationSettings()); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Configuration catalog unavailable"); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Configuratiecatalogus niet beschikbaar"); }
     finally { setLoading(false); }
   }
 
@@ -62,32 +64,32 @@ export function ConfigurationWorkspace({ role = "admin", currentSubject }: { rol
   }, [catalog]);
 
   return <div className="operations-stack">
-    <section className="panel"><button className="standalone-action" type="button" aria-expanded={manageSecrets} onClick={() => setManageSecrets(!manageSecrets)}>{manageSecrets ? "Close secret management" : "Platform secret management"}</button>{manageSecrets ? <SecretSlotsPanel role={role} /> : null}</section>
-    {role === "admin" ? <section className="panel"><button className="standalone-action" type="button" aria-expanded={manageIdentities} onClick={() => setManageIdentities(!manageIdentities)}>{manageIdentities ? "Close identity management" : "Manage operator identities"}</button>{manageIdentities ? <ManagedIdentitiesPanel role={role} currentSubject={currentSubject} /> : null}</section> : null}
-    <section className="operations-summary" aria-label="Configuration summary">
-      <article className="panel"><ShieldCheck /><span className="eyebrow">RUNTIME SETTINGS</span><h3>{summary.total}</h3><p>Typed settings in the current process contract</p></article>
-      <article className="panel"><EyeOff /><span className="eyebrow">SECRET VALUES</span><h3>{summary.secrets}</h3><p>Only configured state is returned; values stay hidden</p></article>
-      <article className="panel"><CheckCircle2 /><span className="eyebrow">PRODUCTION REQUIRED</span><h3>{summary.required}</h3><p>Startup-enforced production requirements</p></article>
-      <article className="panel"><Clock3 /><span className="eyebrow">RESTART REQUIRED</span><h3>{summary.restart}</h3><p>No change is implied before component acknowledgement</p></article>
+    <section className="panel"><button className="standalone-action" type="button" aria-expanded={manageSecrets} onClick={() => setManageSecrets(!manageSecrets)}>{manageSecrets ? "Geheimbeheer sluiten" : "Geheimbeheer van het platform"}</button>{manageSecrets ? <SecretSlotsPanel role={role} /> : null}</section>
+    {role === "admin" ? <section className="panel"><button className="standalone-action" type="button" aria-expanded={manageIdentities} onClick={() => setManageIdentities(!manageIdentities)}>{manageIdentities ? "Identiteitsbeheer sluiten" : "Operator-identiteiten beheren"}</button>{manageIdentities ? <ManagedIdentitiesPanel role={role} currentSubject={currentSubject} /> : null}</section> : null}
+    <section className="operations-summary" aria-label="Configuratieoverzicht">
+      <article className="panel"><ShieldCheck /><span className="eyebrow">Runtime-instellingen</span><h3>{summary.total}</h3><p>Getypeerde instellingen in het huidige proces-contract</p></article>
+      <article className="panel"><EyeOff /><span className="eyebrow">Geheime waarden</span><h3>{summary.secrets}</h3><p>Enkel de geconfigureerde status wordt teruggegeven; waarden blijven verborgen</p></article>
+      <article className="panel"><CheckCircle2 /><span className="eyebrow">Vereist in productie</span><h3>{summary.required}</h3><p>Bij het opstarten afgedwongen productievereisten</p></article>
+      <article className="panel"><Clock3 /><span className="eyebrow">Herstart vereist</span><h3>{summary.restart}</h3><p>Er wordt geen wijziging aangenomen vóór bevestiging door het onderdeel</p></article>
     </section>
 
     <section className="panel">
       <div className="operations-section-title">
-        <div><span className="eyebrow">EFFECTIVE STATE</span><h2>Configuration catalog</h2><p>Values are backend-authoritative. Secret material is never returned by this endpoint.</p></div>
-        <button className="standalone-action" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15} className={loading ? "spin" : ""} />{loading ? "Refreshing…" : "Refresh"}</button>
+        <div><span className="eyebrow">Effectieve stand</span><h2>Configuratiecatalogus</h2><p>Waarden komen gezaghebbend van de backend. Geheim materiaal wordt nooit door dit endpoint teruggegeven.</p></div>
+        <button className="standalone-action" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15} className={loading ? "spin" : ""} />{loading ? "Vernieuwen…" : "Vernieuwen"}</button>
       </div>
       <div className="hardware-toolbar">
-        <label><span className="eyebrow">SEARCH</span><span className="search-input"><Search size={15} /><input aria-label="Search configuration" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Setting, environment variable, description…" /></span></label>
-        <label><span className="eyebrow">SENSITIVITY</span><select aria-label="Filter configuration sensitivity" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as SensitivityFilter)}><option value="all">All</option><option value="public">Public</option><option value="internal">Internal</option><option value="secret">Secret</option></select></label>
+        <label><span className="eyebrow">Zoeken</span><span className="search-input"><Search size={15} /><input aria-label="Configuratie doorzoeken" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Instelling, omgevingsvariabele, beschrijving…" /></span></label>
+        <label><span className="eyebrow">Gevoeligheid</span><select aria-label="Configuratie filteren op gevoeligheid" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as SensitivityFilter)}><option value="all">Alle</option><option value="public">Openbaar</option><option value="internal">Intern</option><option value="secret">Geheim</option></select></label>
       </div>
     </section>
 
-    {error ? <div className="error-banner" role="alert"><strong>Configuration unavailable</strong><span>{error}. No defaults or healthy state are being inferred.</span></div> : null}
-    {!catalog && loading ? <div className="state-card"><span className="state-spinner" />Loading effective configuration…</div> : null}
+    {error ? <div className="error-banner" role="alert"><strong>Configuratie niet beschikbaar</strong><span>{error}. Er worden geen standaardwaarden of gezonde status afgeleid.</span></div> : null}
+    {!catalog && loading ? <div className="state-card"><span className="state-spinner" />Effectieve configuratie laden…</div> : null}
     {catalog && catalog.settings.some((setting) => setting.editable) ? <ConfigurationEditor catalog={catalog} onApplied={refresh} role={role} /> : null}
-    {catalog ? <section className="operations-grid" aria-label="Configuration settings">
+    {catalog ? <section className="operations-grid" aria-label="Configuratie-instellingen">
       {settings.map((setting) => <ConfigurationCard key={setting.key} setting={setting} settings={catalog.settings} />)}
-      {!settings.length ? <div className="state-card"><Search size={18} />No configuration settings match this filter.</div> : null}
+      {!settings.length ? <div className="state-card"><Search size={18} />Geen configuratie-instellingen komen overeen met dit filter.</div> : null}
     </section> : null}
   </div>;
 }
@@ -95,22 +97,22 @@ export function ConfigurationWorkspace({ role = "admin", currentSubject }: { rol
 function ConfigurationCard({ setting, settings }: { setting: ConfigurationSetting; settings: ConfigurationSetting[] }) {
   const SecretIcon = setting.sensitivity === "secret" ? EyeOff : Eye;
   const validation = configurationValidationText(setting, settings);
-  const defaultValue = setting.sensitivity === "secret" ? "Hidden"
-    : setting.default_value === null ? "Not reported" : String(setting.default_value);
+  const defaultValue = setting.sensitivity === "secret" ? "Verborgen"
+    : setting.default_value === null ? "Niet gemeld" : String(setting.default_value);
   return <article className="panel operation-card">
-    <div><span className="eyebrow">{setting.scope.replaceAll("_", " ")}</span><span className={`status-chip ${chipClass(setting.sensitivity)}`}>{setting.sensitivity}</span></div>
+    <div><span className="eyebrow">{setting.scope === "control_plane" ? "ModelForge-server" : String(setting.scope).replaceAll("_", " ")}</span><span className={`status-chip ${chipClass(setting.sensitivity)}`}>{sensitivityLabels[setting.sensitivity]}</span></div>
     <h3>{setting.key}</h3>
     <code>{setting.environment_variable}</code>
     <p>{setting.description}</p>
     <div className="property-grid compact">
-      <div className="property"><span>Effective value</span><strong><SecretIcon size={14} /> {displayValue(setting)}</strong></div>
-      <div className="property"><span>Default value</span><strong>{defaultValue}</strong></div>
-      <div className="property"><span>Source</span><strong>{configurationSourceText(setting.source)}</strong></div>
-      <div className="property"><span>Application</span><strong>{setting.application_mode.replaceAll("_", " ")}</strong></div>
-      <div className="property"><span>Production</span><strong>{setting.required_in_production ? "required" : "optional"}</strong></div>
-      <div className="property"><span>Editability</span><strong>{setting.editable ? "editable" : "read only"}</strong></div>
-      <div className="property"><span>Configured</span><strong>{setting.configured ? "yes" : "no"}</strong></div>
-      {validation ? <div className="property configuration-validation-property"><span>Validation</span><strong>{validation}</strong></div> : null}
+      <div className="property"><span>Effectieve waarde</span><strong><SecretIcon size={14} /> {displayValue(setting)}</strong></div>
+      <div className="property"><span>Standaardwaarde</span><strong>{defaultValue}</strong></div>
+      <div className="property"><span>Bron</span><strong>{configurationSourceText(setting.source)}</strong></div>
+      <div className="property"><span>Toepassing</span><strong>{setting.application_mode === "restart_required" ? "herstart vereist" : "dynamisch"}</strong></div>
+      <div className="property"><span>Productie</span><strong>{setting.required_in_production ? "vereist" : "optioneel"}</strong></div>
+      <div className="property"><span>Bewerkbaarheid</span><strong>{setting.editable ? "bewerkbaar" : "alleen-lezen"}</strong></div>
+      <div className="property"><span>Geconfigureerd</span><strong>{setting.configured ? "ja" : "nee"}</strong></div>
+      {validation ? <div className="property configuration-validation-property"><span>Validatie</span><strong>{validation}</strong></div> : null}
     </div>
   </article>;
 }

@@ -1,0 +1,71 @@
+{
+  "capability": "assistant.fast@1",
+  "cases": [
+    {
+      "id": "short-answer",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Wat betekent HTTP-status 503 in één zin?"
+        }
+      ],
+      "max_latency_ms": 60000
+    },
+    {
+      "id": "log-triage",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Geef in twee zinnen de waarschijnlijke oorzaak:\n\nERROR disk /var/lib/data 98% vol; write failed: no space left on device"
+        }
+      ],
+      "max_latency_ms": 60000
+    },
+    {
+      "id": "status-json",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Antwoord uitsluitend met JSON {\"status\":..,\"reden\":..}: de service antwoordt niet op de health-check sinds 10 minuten, de container draait wel."
+        }
+      ],
+      "max_latency_ms": 60000
+    },
+    {
+      "id": "tool-call",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Gebruik de beschikbare functie wanneer die de vraag beantwoordt."
+        },
+        {
+          "role": "user",
+          "content": "Wat is de status van de container spoortrack-api?"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "container_status",
+            "description": "Geeft de status van een container op de server.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "Naam van de container"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          }
+        }
+      ],
+      "expect_tool_call": true,
+      "max_latency_ms": 120000
+    }
+  ]
+}

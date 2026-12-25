@@ -15,6 +15,29 @@ commits are not listed unless they change what an operator sees or does.
 
 ### Product workflow
 
+- The sign-in page reports a healthy server as reachable instead of showing a yellow "reageert".
+- The console has its own visual identity: iron-blue ground, chalk for controls, and glowing orange
+  only for work that runs now. Chain links are drawn as channels that widen with the number of
+  AI-taken, routes as gates, and the GPU as a crucible filled to its measured VRAM use. New logo and
+  favicon, the Mona Sans typeface (self-hosted), a top bar instead of the collapsible sidebar, an
+  opening sentence on the overview, sentence-case labels and a decimal comma on every screen.
+- The console overview is now a chain map from project through AI task, route and model to GPU,
+  with focus lenses (Alles, Aandacht, Wijzigingen, Capaciteit), a fixed inspector (Escape closes
+  it), visible gaps where a link is missing, and a work list and activity in Dutch date format.
+- A fixed status strip shows system state, GPU pressure with free VRAM, and data freshness; the
+  page header and the separate session row are folded into it. New Motion (pauses all animation)
+  and high-contrast switches; dark is now the default theme. The palette is reduced to copper
+  (focus) and verdigris (live/healthy), with amber and red only for warnings and failures.
+- Console audit fixes: a route that is not loaded is no longer shown as missing; the work list,
+  lens counts and map share one derivation; the map is keyboard-navigable as one tab stop with
+  full node names, and focus returns to where it was after closing the inspector or signing in.
+  Projecten, Modellen and Updates follow the new style and vocabulary, Projecten opens on the
+  project that needs attention, Updates no longer shows raw model ids, and every date uses one
+  Dutch format. Animations (map build-up, selection trace, exit, page cross-fade) use only
+  transform/opacity and stop with the Motion switch or reduced motion.
+- All Geavanceerd screens are now in Dutch and in the console's visual language (numbered module
+  list, hairline sections, underlined tab strips, consistent buttons and tables); a project-status
+  failure now shows on the overview within 20 seconds.
 - Added the project-first model-management flow: persisted project bindings, human-readable model
   and update context, guided onboarding, selected current/candidate comparison, impact and
   migration/reindex boundaries, and explicit lifecycle verification/rollback. Projects continue

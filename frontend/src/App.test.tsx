@@ -144,7 +144,7 @@ function basePayload(url: string, state: HardwareState): unknown {
   }];
   if (url.includes("/api/v1/model-updates/notices")) return [];
   if (url.endsWith("/api/v1/version")) return { name: "ModelForge", version: "1.2.3" };
-  if (url.endsWith("/api/v1/health/live")) return { status: "healthy", version: "1.2.3" };
+  if (url.endsWith("/api/v1/health/live")) return { status: "ok", version: "1.2.3" };
   return [];
 }
 
@@ -211,6 +211,8 @@ afterEach(() => {
   window.location.hash = "";
   window.localStorage.clear();
   document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("data-motion");
+  document.documentElement.removeAttribute("data-contrast");
 });
 
 describe("project-first console shell", () => {
@@ -227,23 +229,21 @@ describe("project-first console shell", () => {
     expect(requests.every((url) => url.endsWith("/api/v1/version") || url.endsWith("/api/v1/health/live"))).toBe(true);
   });
 
-  it("keeps build metadata out of the entry screen and makes the project path explorable", async () => {
+  it("keeps build metadata out of the entry screen and states what the console is for", async () => {
     mockApi(hardware([]));
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Aanmelden" })).toBeInTheDocument();
+    expect(await screen.findByText("ModelForge-server bereikbaar")).toBeInTheDocument();
     expect(screen.queryByText("Buildstatus")).not.toBeInTheDocument();
     expect(screen.queryByText("Versie")).not.toBeInTheDocument();
-    const models = screen.getByRole("button", { name: /Modellen/ });
-    fireEvent.click(models);
-    expect(models).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Vergelijk een kandidaat met de stabiele, traceerbare identiteit.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Elk project op het juiste model" })).toBeInTheDocument();
   });
 
   it("reports a failed public health check while sign-in remains accessible", async () => {
     mockApi(hardware([]));
     vi.spyOn(api, "liveness").mockRejectedValue(new Error("offline"));
     render(<App />);
-    expect(await screen.findByText("Control plane niet bereikbaar")).toHaveAttribute("role", "status");
+    expect(await screen.findByText("ModelForge-server niet bereikbaar")).toHaveAttribute("role", "status");
     expect(screen.getByLabelText("Wachtwoord")).toBeEnabled();
   });
 
@@ -254,7 +254,7 @@ describe("project-first console shell", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Projectstatus niet beschikbaar");
     expect(screen.queryByText("Geen openstaande acties")).not.toBeInTheDocument();
     expect(screen.queryByText("Maak je eerste project")).not.toBeInTheDocument();
-    expect(screen.getAllByText("Nog niet bevestigd")).toHaveLength(3);
+    expect(screen.getByText(/De keten kan pas getoond worden/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Opnieuw proberen" }));
     expect(await screen.findByRole("button", { name: /Eerste project instellen/ })).toBeInTheDocument();
   });
@@ -263,10 +263,14 @@ describe("project-first console shell", () => {
     mockApi(hardware([]), "viewer");
     vi.spyOn(api, "models").mockResolvedValue({ items: [], total: 32, page: 1, page_size: 20, pages: 2 });
     await renderUnlocked();
-    const summary = await screen.findByRole("region", { name: "Samenvatting" });
-    const modelMetric = within(summary).getByRole("button", { name: /Modellen/ });
-    expect(within(modelMetric).getByText("32")).toBeInTheDocument();
-    await screen.findByText("Er zijn nog geen projecten geregistreerd.");
+    await screen.findByText("Een operator of beheerder kan het eerste project aanmaken.");
+    // The registry total lives in the chain detail drawer, which opens on request and closes on Escape.
+    expect(screen.queryByRole("button", { name: "32 modellen in register" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByRole("button", { name: "32 modellen in register" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    // The drawer plays a short exit animation before it unmounts.
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Ketendetails" })).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: /Nieuw project|Eerste project instellen/ })).not.toBeInTheDocument();
   });
 
@@ -314,7 +318,7 @@ describe("project-first console shell", () => {
   it("keeps technical modules reachable through the advanced hub", async () => {
     mockApi(hardware([])); await renderUnlocked();
     fireEvent.click(screen.getByRole("button", { name: /Geavanceerd/ }));
-    expect(await screen.findByRole("heading", { name: "Technisch beheer" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Uitvoering & capaciteit/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Hardware/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Rollout & rollback/ })).toBeInTheDocument();
   });
@@ -337,18 +341,24 @@ describe("project-first console shell", () => {
 
   it("persists only the cosmetic theme preference", async () => {
     mockApi(hardware([])); await renderUnlocked();
-    const theme = await screen.findAllByRole("button", { name: "Thema wisselen naar donker" });
+    const theme = await screen.findAllByRole("button", { name: "Thema wisselen naar licht" });
     fireEvent.click(theme[0]);
-    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
-    expect(window.localStorage.getItem("modelforge.theme")).toBe("dark");
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+    expect(window.localStorage.getItem("modelforge.theme")).toBe("light");
   });
 
-  it("persists only the visual sidebar-collapse preference", async () => {
+  it("pauses ambient motion and switches to high contrast on request", async () => {
     mockApi(hardware([])); await renderUnlocked();
-    fireEvent.click(await screen.findByRole("button", { name: "Navigatie inklappen" }));
-    expect(document.querySelector(".shell")).toHaveClass("sidebar-collapsed");
-    expect(window.localStorage.getItem("modelforge.sidebar-collapsed")).toBe("true");
-    expect(screen.getByRole("button", { name: "Navigatie uitklappen" })).toBeInTheDocument();
+    const motion = await screen.findByRole("button", { name: "Beweging pauzeren" });
+    expect(document.documentElement).toHaveAttribute("data-motion", "on");
+    expect(motion).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(motion);
+    expect(document.documentElement).toHaveAttribute("data-motion", "off");
+    // One fixed name; the pressed state says whether motion is paused.
+    expect(motion).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("modelforge.motion")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Hoog contrast" }));
+    expect(document.documentElement).toHaveAttribute("data-contrast", "high");
   });
 
   it("accessibility-gate: opens Quick Jump with the keyboard and restores focus on escape", async () => {
@@ -401,9 +411,9 @@ describe("project-first console shell", () => {
     expect(await screen.findByRole("heading", { name: "Overzicht" })).toBeInTheDocument();
   });
 
-  it("accessibility-gate: preserves accessible names for collapsed route controls", async () => {
+  it("accessibility-gate: gives every route control in the top bar an accessible name", async () => {
     mockApi(hardware([])); await renderUnlocked();
-    fireEvent.click(await screen.findByRole("button", { name: "Navigatie inklappen" }));
+    await screen.findByRole("navigation", { name: "Beheer" });
 
     const routeButtons = within(screen.getByRole("navigation", { name: "Beheer" })).getAllByRole("button");
     expect(routeButtons).toHaveLength(5);
@@ -451,14 +461,14 @@ describe("advanced hardware safety", () => {
     expect(await screen.findByRole("heading", { name: "forge-node" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "← Alle nodes" }));
     expect(window.location.hash).toBe("#/advanced/nodes");
-    expect(await screen.findByRole("heading", { name: "Compute nodes and GPUs" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Rekennodes en GPU's" })).toBeInTheDocument();
   });
 
   it("does not fall back to another node when a Quick Jump ID is absent", async () => {
     window.location.hash = "#/nodes/missing-node";
     mockApi(hardware([node()])); await renderUnlocked();
-    expect(await screen.findByRole("status")).toHaveTextContent(/Node missing-node is not in the loaded hardware index/i);
-    expect(screen.getByRole("heading", { name: "Compute nodes and GPUs" })).toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(/Node missing-node staat niet in de geladen hardware-index/i);
+    expect(screen.getByRole("heading", { name: "Rekennodes en GPU's" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "forge-node" })).not.toBeInTheDocument();
   });
 
@@ -514,7 +524,7 @@ describe("advanced migration Quick Jump safety", () => {
     window.location.hash = "#/advanced/migrations?migration=plan-1";
     mockApi(hardware([])); await renderUnlocked();
 
-    expect(await screen.findByText("QUICK JUMP TARGET")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "plans" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Snelsprongdoel")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "plannen" })).toHaveAttribute("aria-selected", "true");
   });
 });

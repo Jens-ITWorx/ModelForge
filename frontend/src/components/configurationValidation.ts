@@ -1,13 +1,13 @@
 import type { ConfigurationSetting, ConfigurationSource } from "../lib/api";
 
 const configurationSourceLabels: Record<ConfigurationSource, string> = {
-  pydantic_default: "Pydantic default",
-  initialization: "Application initialization",
-  process_environment: "Process environment",
-  dotenv: ".env file",
-  secrets_file: "Secrets directory",
-  runtime_update: "In-memory update",
-  operator_override: "Operator override",
+  pydantic_default: "Pydantic-standaardwaarde",
+  initialization: "Initialisatie van de applicatie",
+  process_environment: "Procesomgeving",
+  dotenv: ".env-bestand",
+  secrets_file: "Geheimenmap",
+  runtime_update: "Update in het geheugen",
+  operator_override: "Operator-overschrijving",
 };
 
 export function configurationSourceText(source: ConfigurationSource): string {
@@ -20,17 +20,17 @@ export function configurationValidationText(
 ): string | null {
   const rules = setting.validation_rules ?? {};
   const bounds: string[] = [];
-  if (typeof rules.minimum === "number") bounds.push(`at least ${rules.minimum}`);
-  if (typeof rules.exclusiveMinimum === "number") bounds.push(`greater than ${rules.exclusiveMinimum}`);
-  if (typeof rules.maximum === "number") bounds.push(`at most ${rules.maximum}`);
-  if (typeof rules.exclusiveMaximum === "number") bounds.push(`less than ${rules.exclusiveMaximum}`);
-  if (typeof rules.maxLength === "number") bounds.push(`no more than ${rules.maxLength} characters`);
+  if (typeof rules.minimum === "number") bounds.push(`minstens ${rules.minimum}`);
+  if (typeof rules.exclusiveMinimum === "number") bounds.push(`groter dan ${rules.exclusiveMinimum}`);
+  if (typeof rules.maximum === "number") bounds.push(`hoogstens ${rules.maximum}`);
+  if (typeof rules.exclusiveMaximum === "number") bounds.push(`kleiner dan ${rules.exclusiveMaximum}`);
+  if (typeof rules.maxLength === "number") bounds.push(`niet meer dan ${rules.maxLength} tekens`);
 
-  const parts = bounds.length ? [`Allowed: ${bounds.join(" and ")}.`] : [];
+  const parts = bounds.length ? [`Toegestaan: ${bounds.join(" en ")}.`] : [];
   if (typeof rules.less_than_setting === "string") {
     const related = settings.find((candidate) => candidate.key === rules.less_than_setting);
     const name = related?.display_name || rules.less_than_setting.replaceAll("_", " ");
-    parts.push(`Must be less than ${name}.`);
+    parts.push(`Moet kleiner zijn dan ${name}.`);
   }
   return parts.length ? parts.join(" ") : null;
 }

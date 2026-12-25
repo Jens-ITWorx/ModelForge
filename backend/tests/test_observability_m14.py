@@ -585,3 +585,14 @@ def test_capacity_trends_forecast_refusal_and_retention(session: Session) -> Non
     }
     assert session.scalar(select(func.count()).select_from(CapacityAggregate)) == 1
     assert session.scalar(select(func.count()).select_from(CapacitySnapshot)) == 0
+
+
+def test_only_successful_routine_polls_skip_the_request_log() -> None:
+    from modelforge_api.domain.observability import is_routine_poll
+
+    assert is_routine_poll("/api/v1/agent/serving-jobs/next", 200)
+    assert is_routine_poll("/api/v1/health/live", 200)
+    assert not is_routine_poll("/api/v1/agent/serving-jobs/next", 401)
+    assert not is_routine_poll("/api/v1/agent/serving-jobs/next", 503)
+    assert not is_routine_poll("/v1/chat/completions", 200)
+    assert not is_routine_poll("/api/v1/admin/capability-deployments", 200)

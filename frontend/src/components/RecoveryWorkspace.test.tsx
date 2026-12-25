@@ -135,9 +135,9 @@ function mockRecovery(options: Options = {}, includeSecondBackup = false): void 
 async function load(options: Options = {}, targetBackupId?: string, includeSecondBackup = false) {
   mockRecovery(options, includeSecondBackup);
   const view = render(<RecoveryWorkspace targetBackupId={targetBackupId} />);
-  fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-  fireEvent.click(screen.getByRole("button", { name: "Load recovery" }));
-  await screen.findByRole("tab", { name: "Backup sets" });
+  fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Herstel laden" }));
+  await screen.findByRole("tab", { name: "Back-upsets" });
   return view;
 }
 
@@ -148,23 +148,23 @@ describe("M15 recovery operator workspace", () => {
     await load();
     expect(await screen.findByText("m15-rehearsal-a")).toBeInTheDocument();
     expect(screen.getByText("20260827_0021")).toBeInTheDocument();
-    expect(screen.getByText("78.42 s")).toBeInTheDocument();
-    expect(screen.getByText(/612\.50 s/)).toBeInTheDocument();
-    expect(screen.getByText("Point-in-time recovery: NOT_SUPPORTED")).toBeInTheDocument();
-    expect(screen.getByText("Within the recovery policy window")).toBeInTheDocument();
+    expect(screen.getByText("78,4 s")).toBeInTheDocument();
+    expect(screen.getByText(/10,2 min/)).toBeInTheDocument();
+    expect(screen.getByText("Herstel naar een tijdstip: niet ondersteund")).toBeInTheDocument();
+    expect(screen.getByText("Binnen het herstelbeleidsvenster")).toBeInTheDocument();
   });
 
   it("shows exact read-only retention decisions and clears them on a new refresh", async () => {
     await load();
-    const applyButton = screen.getByRole("button", { name: "Apply retention" });
+    const applyButton = screen.getByRole("button", { name: "Bewaring toepassen" });
     expect(applyButton).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview retention" }));
-    const preview = await screen.findByRole("region", { name: "Retention preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Bewaring voorvertonen" }));
+    const preview = await screen.findByRole("region", { name: "Voorbeeld van bewaring" });
     expect(within(preview).getByText("m15-rehearsal-a")).toBeInTheDocument();
     expect(within(preview).getByText("m15-rehearsal-b")).toBeInTheDocument();
     expect(within(preview).getByText("m15-expired-a")).toBeInTheDocument();
-    expect(within(preview).getByText(/Applying retention recalculates current records and policy/)).toBeInTheDocument();
+    expect(within(preview).getByText(/Bij het toepassen van bewaring worden de actuele records en het beleid opnieuw berekend/)).toBeInTheDocument();
     expect(applyButton).toBeEnabled();
 
     const calls = vi.mocked(fetch).mock.calls;
@@ -172,24 +172,24 @@ describe("M15 recovery operator workspace", () => {
     expect(previewCall?.[1]?.method).not.toBe("POST");
     expect(calls.some(([input]) => String(input).includes("/recovery/retention/run"))).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Load recovery" }));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Retention preview" })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Herstel laden" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Voorbeeld van bewaring" })).not.toBeInTheDocument());
     expect(applyButton).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview retention" }));
-    await screen.findByRole("region", { name: "Retention preview" });
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "replacement-token" } });
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Retention preview" })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Bewaring voorvertonen" }));
+    await screen.findByRole("region", { name: "Voorbeeld van bewaring" });
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "replacement-token" } });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Voorbeeld van bewaring" })).not.toBeInTheDocument());
     expect(applyButton).toBeDisabled();
   });
 
   it("never invents recovery figures when nothing has been backed up", async () => {
     await load({ verified: false, staleBackup: true, unprotected: true });
-    expect(await screen.findByText("NONE")).toBeInTheDocument();
-    expect(screen.getByText("Authoritative state is currently unprotected.")).toBeInTheDocument();
-    expect(screen.getAllByText("not measured").length).toBeGreaterThan(0);
-    expect(screen.getByText(/Unprotected: postgres.modelforge/)).toBeInTheDocument();
-    expect(screen.getByText(/Stale against a 26\.0 h policy window/)).toBeInTheDocument();
+    expect(await screen.findByText("Geen")).toBeInTheDocument();
+    expect(screen.getByText("De gezaghebbende status is momenteel onbeschermd.")).toBeInTheDocument();
+    expect(screen.getAllByText("niet gemeten").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Onbeschermd: postgres.modelforge/)).toBeInTheDocument();
+    expect(screen.getByText(/Verouderd ten opzichte van een beleidsvenster van 26\.0 u/)).toBeInTheDocument();
   });
 
   it("separates protected, rehydratable, rotation-required and external readiness", async () => {
@@ -204,41 +204,41 @@ describe("M15 recovery operator workspace", () => {
 
   it("shows a verified backup as restore eligible with its manifest and encryption identity", async () => {
     await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Backup sets" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Back-upsets" }));
     expect(await screen.findByText("VERIFIED")).toBeInTheDocument();
-    expect(screen.getByText(/Restore eligible/)).toBeInTheDocument();
+    expect(screen.getByText(/Kan worden hersteld/)).toBeInTheDocument();
     expect(screen.getByText("AES-256-GCM · modelforge-backup-key-1")).toBeInTheDocument();
     expect(screen.getByText("aaaaaaaaaaaa…")).toBeInTheDocument();
-    expect(screen.getByText("4.00 GiB")).toBeInTheDocument();
+    expect(screen.getByText("4,00 GiB")).toBeInTheDocument();
   });
 
   it("shows a failed backup with its failure code and refuses to call it eligible", async () => {
     await load({ verified: false, failedBackup: true });
-    fireEvent.click(screen.getByRole("tab", { name: "Backup sets" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Back-upsets" }));
     expect(await screen.findByText("FAILED")).toBeInTheDocument();
-    expect(screen.getByText(/Not restore eligible/)).toBeInTheDocument();
+    expect(screen.getByText(/Kan niet worden hersteld/)).toBeInTheDocument();
     expect(screen.getByText(/HASH_MISMATCH: database.dump payload hash does not match the manifest/)).toBeInTheDocument();
   });
 
   it("warns instead of proceeding when the backup destination lacks capacity", async () => {
     await load({ sufficientCapacity: false });
-    fireEvent.click(screen.getByRole("tab", { name: "Backup sets" }));
-    expect(await screen.findByText("Insufficient destination capacity")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Back-upsets" }));
+    expect(await screen.findByText("Onvoldoende capaciteit op de bestemming")).toBeInTheDocument();
     expect(screen.getAllByText(/only 1024 bytes remain/).length).toBeGreaterThan(0);
   });
 
   it("lists the individual verification checks that promoted a backup", async () => {
     await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Verification" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Verificatie" }));
     expect(await screen.findByText("manifest hash")).toBeInTheDocument();
     expect(screen.getByText("manifest completeness")).toBeInTheDocument();
     expect(screen.getByText("READABLE:412")).toBeInTheDocument();
-    expect(screen.getByText("1 manifest object")).toBeInTheDocument();
+    expect(screen.getByText("1 manifestobject")).toBeInTheDocument();
   });
 
   it("shows a restore plan with a redacted destination and its preflight checks", async () => {
     await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Restore plans" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Herstelplannen" }));
     expect(await screen.findByText("m15-isolated-restore")).toBeInTheDocument();
     expect(screen.getAllByText(/postgresql\+psycopg:\/\/modelforge:\*\*\*@postgres:5432\/mf_restore/).length).toBe(2);
     expect(screen.getByText("PREFLIGHT PASSED")).toBeInTheDocument();
@@ -247,29 +247,29 @@ describe("M15 recovery operator workspace", () => {
 
   it("reports restore phase timing and the semantic fingerprint comparison", async () => {
     await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Restores" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Herstellingen" }));
     expect(await screen.findByText("READY")).toBeInTheDocument();
-    expect(screen.getByText("identical to the backup point")).toBeInTheDocument();
-    expect(screen.getByText("61.40 s")).toBeInTheDocument();
+    expect(screen.getByText("identiek aan het back-uppunt")).toBeInTheDocument();
+    expect(screen.getByText("61,40 s")).toBeInTheDocument();
     expect(screen.getByText("113")).toBeInTheDocument();
-    expect(screen.getByText("none")).toBeInTheDocument();
+    expect(screen.getByText("geen")).toBeInTheDocument();
   });
 
   it("shows artifact recovery bound to an exact upstream revision", async () => {
     await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Artifact recovery" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Artifactherstel" }));
     expect(await screen.findByText("nomic-ai/nomic-embed-text-v1.5")).toBeInTheDocument();
-    expect(screen.getByText(/Exact revision aaaaaaaaaaaa…/)).toBeInTheDocument();
+    expect(screen.getByText(/Exacte revisie aaaaaaaaaaaa…/)).toBeInTheDocument();
     expect(screen.getByText("RECOVERED")).toBeInTheDocument();
   });
 
   it("shows versioned policies including the deliberately unbacked ephemeral class", async () => {
     await load();
-    fireEvent.click(screen.getByRole("tab", { name: "Policies" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Beleidsregels" }));
     expect(await screen.findByText("Queues, leases and runtime residency")).toBeInTheDocument();
     expect(screen.getByText("NOT_BACKED_UP")).toBeInTheDocument();
-    expect(screen.getByText("not applicable")).toBeInTheDocument();
-    expect(screen.getByText("30 days · keep 2 verified")).toBeInTheDocument();
+    expect(screen.getByText("niet van toepassing")).toBeInTheDocument();
+    expect(screen.getByText("30 dagen · 2 geverifieerd bewaren")).toBeInTheDocument();
   });
 
   it("shows the classified asset inventory with owners and external boundaries", async () => {
@@ -277,38 +277,38 @@ describe("M15 recovery operator workspace", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Assets" }));
     expect(await screen.findByText("examplerag")).toBeInTheDocument();
     expect(screen.getByText("backup.destination")).toBeInTheDocument();
-    expect(screen.getByText("not rebuildable")).toBeInTheDocument();
+    expect(screen.getByText("niet herbouwbaar")).toBeInTheDocument();
   });
 
   it("keeps the operator credential out of the rendered document", async () => {
     await load();
-    const input = screen.getByLabelText("Operator API key") as HTMLInputElement;
+    const input = screen.getByLabelText("API-sleutel operator") as HTMLInputElement;
     expect(input.type).toBe("password");
     expect(document.body.textContent).not.toContain("operator-test");
   });
 
   it("tracks backup target changes in the same mount and fails closed through a missing target", async () => {
     const view = await load({}, "backup-1", true);
-    expect(screen.getByRole("tab", { name: "Backup sets" })).toHaveAttribute("aria-selected", "true");
-    expect(within(screen.getByRole("article", { name: "Backup set backup-1" })).getByText("QUICK JUMP TARGET")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Back-upsets" })).toHaveAttribute("aria-selected", "true");
+    expect(within(screen.getByRole("article", { name: "Back-upset backup-1" })).getByText("Snelsprongdoel")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Recovery readiness" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Herstelgereedheid" }));
     view.rerender(<RecoveryWorkspace targetBackupId="backup-2" />);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Backup sets" })).toHaveAttribute("aria-selected", "true"));
-    expect(within(screen.getByRole("article", { name: "Backup set backup-2" })).getByText("QUICK JUMP TARGET")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Back-upsets" })).toHaveAttribute("aria-selected", "true"));
+    expect(within(screen.getByRole("article", { name: "Back-upset backup-2" })).getByText("Snelsprongdoel")).toBeInTheDocument();
 
     view.rerender(<RecoveryWorkspace targetBackupId="missing-backup" />);
-    expect(await screen.findByRole("status")).toHaveTextContent(/Backup set missing-backup was not found/i);
-    expect(screen.queryByText("QUICK JUMP TARGET")).not.toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(/Back-upset missing-backup staat niet in de geladen/i);
+    expect(screen.queryByText("Snelsprongdoel")).not.toBeInTheDocument();
 
     view.rerender(<RecoveryWorkspace targetBackupId="backup-1" />);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Backup sets" })).toHaveAttribute("aria-selected", "true"));
-    expect(within(screen.getByRole("article", { name: "Backup set backup-1" })).getByText("QUICK JUMP TARGET")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Back-upsets" })).toHaveAttribute("aria-selected", "true"));
+    expect(within(screen.getByRole("article", { name: "Back-upset backup-1" })).getByText("Snelsprongdoel")).toBeInTheDocument();
   });
 
   it("does not select a different backup when a Quick Jump target is absent", async () => {
     await load({}, "missing-backup");
-    expect(await screen.findByRole("status")).toHaveTextContent(/Backup set missing-backup was not found/i);
-    expect(screen.queryByText("QUICK JUMP TARGET")).not.toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(/Back-upset missing-backup staat niet in de geladen/i);
+    expect(screen.queryByText("Snelsprongdoel")).not.toBeInTheDocument();
   });
 });

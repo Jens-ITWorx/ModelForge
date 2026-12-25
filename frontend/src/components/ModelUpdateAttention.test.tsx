@@ -17,7 +17,7 @@ it("shows a candidate notice and opens the inbox without a mutation", async () =
   render(<ModelUpdateAttention models={[{ id: "chosen", display_name: "Chosen embedding" } as ModelSummary]} onOpen={open} />);
   expect(await screen.findByText(/Chosen embedding/)).toBeInTheDocument();
   expect(screen.queryByText("bbbbbbbbbbbb")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Open model update inbox" }));
+  fireEvent.click(screen.getByRole("button", { name: "Update-inbox openen" }));
   expect(open).toHaveBeenCalledOnce();
   expect(fetchMock).toHaveBeenCalledOnce();
 });
@@ -25,7 +25,7 @@ it("shows a candidate notice and opens the inbox without a mutation", async () =
 it("does not report an outage as no updates", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
   render(<ModelUpdateAttention models={[]} onOpen={() => undefined} />);
-  expect(await screen.findByRole("status")).toHaveTextContent(/Loading|unavailable/);
-  expect(await screen.findByText(/Update inbox unavailable/)).toBeInTheDocument();
-  expect(screen.queryByText(/No undismissed notices/)).not.toBeInTheDocument();
+  expect(await screen.findByRole("status")).toHaveTextContent(/laden|niet beschikbaar/);
+  expect(await screen.findByText(/Update-inbox niet beschikbaar/)).toBeInTheDocument();
+  expect(screen.queryByText(/Geen openstaande meldingen/)).not.toBeInTheDocument();
 });

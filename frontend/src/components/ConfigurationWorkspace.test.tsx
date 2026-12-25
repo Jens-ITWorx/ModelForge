@@ -77,10 +77,10 @@ describe("Configuration workspace", () => {
     render(<ConfigurationWorkspace />);
 
     expect(await screen.findByText("operator_api_key")).toBeInTheDocument();
-    expect(screen.getByText("Configured · value hidden")).toBeInTheDocument();
+    expect(screen.getByText("Geconfigureerd · waarde verborgen")).toBeInTheDocument();
     expect(screen.queryByText(/do-not-leak/i)).not.toBeInTheDocument();
     expect(screen.getByText("redis://redis.internal:6379/0")).toBeInTheDocument();
-    expect(screen.getAllByText("read only").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("alleen-lezen").length).toBeGreaterThan(0);
   });
 
   it("shows setting defaults and validation bounds in the catalog", async () => {
@@ -89,9 +89,9 @@ describe("Configuration workspace", () => {
 
     const settingCard = (await screen.findByText("gateway_max_batch_size")).closest("article");
     expect(settingCard).not.toBeNull();
-    expect(within(settingCard!).getByText("Default value").parentElement).toHaveTextContent("8");
-    expect(within(settingCard!).getByText("Validation").parentElement).toHaveTextContent("Allowed: at least 1 and at most 128.");
-    expect(within(settingCard!).getByText("Source").parentElement).toHaveTextContent("Pydantic default");
+    expect(within(settingCard!).getByText("Standaardwaarde").parentElement).toHaveTextContent("8");
+    expect(within(settingCard!).getByText("Validatie").parentElement).toHaveTextContent("Toegestaan: minstens 1 en hoogstens 128.");
+    expect(within(settingCard!).getByText("Bron").parentElement).toHaveTextContent("Pydantic-standaardwaarde");
   });
 
   it("filters by sensitivity and searchable setting metadata", async () => {
@@ -99,12 +99,12 @@ describe("Configuration workspace", () => {
     render(<ConfigurationWorkspace />);
     await screen.findByText("operator_api_key");
 
-    fireEvent.change(screen.getByLabelText("Filter configuration sensitivity"), { target: { value: "secret" } });
+    fireEvent.change(screen.getByLabelText("Configuratie filteren op gevoeligheid"), { target: { value: "secret" } });
     expect(screen.getByText("operator_api_key")).toBeInTheDocument();
     expect(screen.queryByText("redis_url")).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("Filter configuration sensitivity"), { target: { value: "all" } });
-    fireEvent.change(screen.getByLabelText("Search configuration"), { target: { value: "redis" } });
+    fireEvent.change(screen.getByLabelText("Configuratie filteren op gevoeligheid"), { target: { value: "all" } });
+    fireEvent.change(screen.getByLabelText("Configuratie doorzoeken"), { target: { value: "redis" } });
     expect(screen.getByText("redis_url")).toBeInTheDocument();
     expect(screen.queryByText("operator_api_key")).not.toBeInTheDocument();
   });
@@ -114,8 +114,8 @@ describe("Configuration workspace", () => {
     render(<ConfigurationWorkspace />);
     await screen.findByText("operator_api_key");
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Vernieuwen" }));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-    expect(screen.queryByRole("button", { name: /save|apply|edit/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /opslaan|toepassen|bewerken/i })).not.toBeInTheDocument();
   });
 });

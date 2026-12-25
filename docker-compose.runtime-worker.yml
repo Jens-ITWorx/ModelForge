@@ -20,7 +20,7 @@ services:
       MODELFORGE_RUNTIME_WORKER_CREDENTIAL_FILE: /run/node-state/node-credential
       MODELFORGE_RUNTIME_WORKER_ARTIFACT_ROOT: /models/model-registry
       MODELFORGE_RUNTIME_WORKER_TLS_VERIFY: ${MODELFORGE_AGENT_TLS_VERIFY:-true}
-      MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS: ${MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS:-1}
+      MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS: ${MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS:-10}
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       HF_DATASETS_OFFLINE: "1"
@@ -28,6 +28,24 @@ services:
     volumes:
       - ${MODELFORGE_AGENT_STATE_VOLUME:-node-agent-state}:/run/node-state:ro
       - ${MODELFORGE_AGENT_ARTIFACT_VOLUME:-model-artifacts}:/models:ro
+    # The worker long-polls the control plane and serves no HTTP itself: it is healthy while it
+    # holds a connection to it. CLOSE_WAIT (08) counts too, because during a long job the server
+    # closes the idle connection before the worker returns to it.
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import glob, os, sys, urllib.parse;
+          url = urllib.parse.urlsplit(os.environ['MODELFORGE_RUNTIME_WORKER_CONTROL_PLANE_URL']);
+          port = ':%04X' % (url.port or (443 if url.scheme == 'https' else 80));
+          rows = [line.split() for name in glob.glob('/proc/net/tcp*') for line in list(open(name))[1:]];
+          sys.exit(not any(row[2].endswith(port) and row[3] in ('01', '08') for row in rows))
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
     read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777

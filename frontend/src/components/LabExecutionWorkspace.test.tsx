@@ -115,15 +115,15 @@ function setup() {
 }
 
 async function selectTarget() {
-  await screen.findByLabelText("Embedding candidate");
-  fireEvent.change(screen.getByLabelText("Embedding candidate"), { target: { value: candidate.id } });
-  fireEvent.change(screen.getByLabelText("Experiment deployment"), { target: { value: deployment.id } });
-  fireEvent.change(screen.getByLabelText("Active experiment route"), { target: { value: route.id } });
+  await screen.findByLabelText("Embedding-kandidaat");
+  fireEvent.change(screen.getByLabelText("Embedding-kandidaat"), { target: { value: candidate.id } });
+  fireEvent.change(screen.getByLabelText("Experimentdeployment"), { target: { value: deployment.id } });
+  fireEvent.change(screen.getByLabelText("Actieve experimentroute"), { target: { value: route.id } });
 }
 async function enterAndCheck(text = "small private sample") {
-  fireEvent.change(screen.getByLabelText("Embedding text"), { target: { value: text } });
-  fireEvent.click(screen.getByRole("button", { name: "Check request readiness" }));
-  await screen.findByRole("heading", { name: "Snapshot checks passed" });
+  fireEvent.change(screen.getByLabelText("Embeddingtekst"), { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "Gereedheid van verzoek controleren" }));
+  await screen.findByRole("heading", { name: "Momentopnamecontroles geslaagd" });
 }
 
 beforeEach(() => {
@@ -147,14 +147,14 @@ describe("LAB operator execution workspace", () => {
     render(<LabExecutionWorkspace role="operator" />);
     await selectTarget();
 
-    expect(within(screen.getByLabelText("Experiment deployment")).queryByRole("option", { name: /deployment-lab-channel/ })).not.toBeInTheDocument();
-    expect(within(screen.getByLabelText("Active experiment route")).queryByRole("option", { name: /route-unrelated/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start embedding run" })).toBeDisabled();
+    expect(within(screen.getByLabelText("Experimentdeployment")).queryByRole("option", { name: /deployment-lab-channel/ })).not.toBeInTheDocument();
+    expect(within(screen.getByLabelText("Actieve experimentroute")).queryByRole("option", { name: /route-unrelated/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Embeddingrun starten" })).toBeDisabled();
     await enterAndCheck("small private sample");
     expect(start).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Start embedding run" }));
-    await screen.findByRole("heading", { name: "Run status and result" });
+    fireEvent.click(screen.getByRole("button", { name: "Embeddingrun starten" }));
+    await screen.findByRole("heading", { name: "Runstatus en resultaat" });
 
     const expectedBody: LabExecutionStartRequest = {
       target, input: { capability: "rag.embedding", payload: { input: "small private sample", input_type: "raw" } },
@@ -166,13 +166,13 @@ describe("LAB operator execution workspace", () => {
     expect(start).toHaveBeenCalledOnce();
     expect(start.mock.calls[0][0]).toEqual(expectedBody);
     expect(start.mock.calls[0][1]).toMatch(/^[0-9a-f-]{36}$/);
-    expect(screen.getByLabelText("Embedding text")).toHaveValue("");
+    expect(screen.getByLabelText("Embeddingtekst")).toHaveValue("");
     expect(screen.queryByText("small private sample")).not.toBeInTheDocument();
-    expect(screen.getByText("Accepted to finish").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(screen.getByText("Gateway queue time").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(screen.getByText("Used VRAM").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(screen.getByText("GPU utilization").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(screen.getByText(/Production routes and traffic are not changed/)).toBeInTheDocument();
+    expect(screen.getByText("Van aanvaarding tot einde").closest("article")).toHaveTextContent("Onbekend");
+    expect(screen.getByText("Wachttijd in gateway").closest("article")).toHaveTextContent("Onbekend");
+    expect(screen.getByText("Gebruikt VRAM").closest("article")).toHaveTextContent("Onbekend");
+    expect(screen.getByText("GPU-gebruik").closest("article")).toHaveTextContent("Onbekend");
+    expect(screen.getByText(/Productieroutes en -verkeer blijven ongewijzigd/)).toBeInTheDocument();
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
   });
@@ -183,14 +183,14 @@ describe("LAB operator execution workspace", () => {
     const start = vi.spyOn(api, "startLabRun");
     render(<LabExecutionWorkspace role="operator" />);
     await selectTarget();
-    fireEvent.change(screen.getByLabelText("Embedding text"), { target: { value: "sample" } });
-    fireEvent.click(screen.getByRole("button", { name: "Check request readiness" }));
+    fireEvent.change(screen.getByLabelText("Embeddingtekst"), { target: { value: "sample" } });
+    fireEvent.click(screen.getByRole("button", { name: "Gereedheid van verzoek controleren" }));
 
-    await screen.findByRole("heading", { name: "Request blocked" });
-    expect(screen.getByText(/compute node is no longer online, enabled and LAB eligible/i)).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Verzoek geblokkeerd" });
+    expect(screen.getByText(/rekennode is niet meer online, ingeschakeld en geschikt voor LAB/i)).toBeInTheDocument();
     expect(screen.getByText("NODE_NOT_READY", { selector: "code" })).toBeInTheDocument();
     expect(screen.getByText("SYNTHETIC_BLOCKER", { selector: "code" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start embedding run" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Embeddingrun starten" })).toBeDisabled();
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -201,19 +201,19 @@ describe("LAB operator execution workspace", () => {
     render(<LabExecutionWorkspace role="operator" />);
     await selectTarget();
     await enterAndCheck("one-time sample");
-    fireEvent.click(screen.getByRole("button", { name: "Start embedding run" }));
+    fireEvent.click(screen.getByRole("button", { name: "Embeddingrun starten" }));
 
-    await screen.findByText(/retry sends the same request with the same idempotency key/i);
-    expect(screen.getByLabelText("Embedding text")).toHaveValue("one-time sample");
-    const retry = screen.getByRole("button", { name: "Retry same start request" });
+    await screen.findByText(/opnieuw proberen verstuurt hetzelfde verzoek met dezelfde idempotentiesleutel/i);
+    expect(screen.getByLabelText("Embeddingtekst")).toHaveValue("one-time sample");
+    const retry = screen.getByRole("button", { name: "Zelfde startverzoek opnieuw proberen" });
     expect(retry).toBeEnabled();
     fireEvent.click(retry);
-    await screen.findByRole("heading", { name: "Run status and result" });
+    await screen.findByRole("heading", { name: "Runstatus en resultaat" });
 
     expect(start).toHaveBeenCalledTimes(2);
     expect(start.mock.calls[1][0]).toEqual(start.mock.calls[0][0]);
     expect(start.mock.calls[1][1]).toBe(start.mock.calls[0][1]);
-    expect(screen.getByLabelText("Embedding text")).toHaveValue("");
+    expect(screen.getByLabelText("Embeddingtekst")).toHaveValue("");
     expect(screen.queryByText("one-time sample")).not.toBeInTheDocument();
   });
 
@@ -237,22 +237,22 @@ describe("LAB operator execution workspace", () => {
     render(<LabExecutionWorkspace role="operator" />);
     await selectTarget();
     await enterAndCheck();
-    fireEvent.click(screen.getByRole("button", { name: "Start embedding run" }));
-    await screen.findByRole("heading", { name: "Run status and result" });
+    fireEvent.click(screen.getByRole("button", { name: "Embeddingrun starten" }));
+    await screen.findByRole("heading", { name: "Runstatus en resultaat" });
 
     expect(poll).toBeTypeOf("function");
     await act(async () => { poll?.(); await Promise.resolve(); });
     expect(read).toHaveBeenCalledWith(accepted.id);
-    expect(await screen.findByText(/worker is executing the bounded text embedding request/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));
-    await screen.findByText(/Cancellation is requested/);
+    expect(await screen.findByText(/worker voert het begrensde tekst-embeddingverzoek uit/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Run annuleren" }));
+    await screen.findByText(/Annulering is aangevraagd/);
     expect(cancel).toHaveBeenCalledWith(accepted.id);
-    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run annuleren" })).not.toBeInTheDocument();
 
     await act(async () => { poll?.(); await Promise.resolve(); });
-    expect(await screen.findByText(/The worker confirmed cancellation/)).toBeInTheDocument();
+    expect(await screen.findByText(/De worker heeft de annulering bevestigd/)).toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/Cancellation acknowledged at/)).toBeInTheDocument();
+    expect(screen.getByText(/Annulering bevestigd om/)).toBeInTheDocument();
   });
 
   it("keeps the last confirmed run visible when a typed status read fails", async () => {
@@ -263,15 +263,15 @@ describe("LAB operator execution workspace", () => {
     render(<LabExecutionWorkspace role="operator" />);
     await selectTarget();
     await enterAndCheck();
-    fireEvent.click(screen.getByRole("button", { name: "Start embedding run" }));
-    await screen.findByRole("heading", { name: "Run status and result" });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh LAB run status" }));
+    fireEvent.click(screen.getByRole("button", { name: "Embeddingrun starten" }));
+    await screen.findByRole("heading", { name: "Runstatus en resultaat" });
+    fireEvent.click(screen.getByRole("button", { name: "LAB-runstatus vernieuwen" }));
 
-    expect(await screen.findByText("Showing the last confirmed run status")).toBeInTheDocument();
-    expect(screen.getByText(/DATABASE_OFFLINE · HTTP 503 · correlation corr-17/)).toBeInTheDocument();
-    expect(screen.getByText(/The LAB service returned HTTP 503/)).toBeInTheDocument();
+    expect(await screen.findByText("Laatst bevestigde runstatus wordt getoond")).toBeInTheDocument();
+    expect(screen.getByText(/DATABASE_OFFLINE · HTTP 503 · correlatie corr-17/)).toBeInTheDocument();
+    expect(screen.getByText(/De LAB-service gaf HTTP 503 terug/)).toBeInTheDocument();
     expect(screen.queryByText("synthetic response detail")).not.toBeInTheDocument();
-    expect(screen.getByText("accepted", { selector: ".status-chip" })).toBeInTheDocument();
+    expect(screen.getByText("aanvaard", { selector: ".status-chip" })).toBeInTheDocument();
   });
 
   it("does not call operator execution APIs from a viewer session", async () => {
@@ -280,7 +280,7 @@ describe("LAB operator execution workspace", () => {
     const read = vi.spyOn(api, "labRun");
     clearOperatorCredential();
     render(<LabExecutionWorkspace role="viewer" />);
-    expect(screen.getByRole("status")).toHaveTextContent("operator or administrator session is required");
+    expect(screen.getByRole("status")).toHaveTextContent("operator- of beheerderssessie is vereist");
     await waitFor(() => expect(api.deploymentCandidates).not.toHaveBeenCalled());
     expect(api.labPreflight).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
@@ -290,11 +290,11 @@ describe("LAB operator execution workspace", () => {
   it("is reachable from the Model Lab navigation tabs", async () => {
     setup();
     render(<LabWorkspace role="operator" />);
-    const executionTab = screen.getByRole("tab", { name: "Operator execution" });
+    const executionTab = screen.getByRole("tab", { name: "Uitvoering door operator" });
     expect(executionTab).toHaveAttribute("aria-selected", "false");
     fireEvent.click(executionTab);
-    await screen.findByLabelText("Embedding candidate");
-    expect(screen.getByRole("tab", { name: "Operator execution" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("heading", { name: "Operator execution" })).toBeInTheDocument();
+    await screen.findByLabelText("Embedding-kandidaat");
+    expect(screen.getByRole("tab", { name: "Uitvoering door operator" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { name: "Uitvoering door operator" })).toBeInTheDocument();
   });
 });

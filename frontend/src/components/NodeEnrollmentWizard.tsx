@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { api, controlPlaneOriginForAgent, operatorCredentialReference } from "../lib/api";
 import type { EnrollmentCreated, EnrollmentSummary, EnrollmentRequest, HardwareState, NodeState } from "../types";
+import { formatDateTime } from "../lib/format";
 
 const INVENTORY_MAX_AGE_SECONDS = 600;
 const TELEMETRY_MAX_AGE_SECONDS = 90;
@@ -18,13 +19,14 @@ const NODE_AGENT_RELEASE_LABEL_KEYS = [
 ] as const;
 const OCI_LABEL_KEY_PATTERN = /^org\.opencontainers\.image\.[a-z0-9][a-z0-9_.-]*$/;
 const EXPIRY_OPTIONS = [
-  { value: 300, label: "5 minutes" },
-  { value: 900, label: "15 minutes" },
-  { value: 3600, label: "1 hour" },
-  { value: 86400, label: "24 hours" },
+  { value: 300, label: "5 minuten" },
+  { value: 900, label: "15 minuten" },
+  { value: 3600, label: "1 uur" },
+  { value: 86400, label: "24 uur" },
 ] as const;
 
 type StepState = "unknown" | "waiting" | "ready" | "blocked";
+const STEP_STATE_LABELS: Record<StepState, string> = { unknown: "Onbekend", waiting: "Wachten", ready: "Klaar", blocked: "Geblokkeerd" };
 type ReadinessStep = { key: string; label: string; state: StepState; detail: string };
 type AgentImageIdentity =
   | { mode: "bundle"; reference: string; version: string; revision: string; architecture: string; labels: Record<string, string>; rootfsLayers: string[] }
@@ -121,7 +123,7 @@ export function NodeEnrollmentWizard({ onClose, onHardwareChanged, onError, supp
       setRevoked(false);
       setNow(Date.now());
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Node enrollment could not be created.";
+      const message = cause instanceof Error ? cause.message : "De node-inschrijving kon niet worden aangemaakt.";
       setLocalError(message);
       onError(message);
     } finally {
@@ -150,7 +152,7 @@ export function NodeEnrollmentWizard({ onClose, onHardwareChanged, onError, supp
         setOneTimeToken(null);
       }
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Node readiness could not be checked.";
+      const message = cause instanceof Error ? cause.message : "De gereedheid van de node kon niet worden gecontroleerd.";
       setLocalError(message);
       onError(message);
     } finally {
@@ -169,7 +171,7 @@ export function NodeEnrollmentWizard({ onClose, onHardwareChanged, onError, supp
       setRevoked(true);
       setEnrollmentSummary((current) => current ? { ...current, revoked_at: new Date().toISOString() } : current);
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Enrollment token could not be revoked.";
+      const message = cause instanceof Error ? cause.message : "Het inschrijvingstoken kon niet worden ingetrokken.";
       setLocalError(message);
       onError(message);
     } finally {
@@ -179,52 +181,52 @@ export function NodeEnrollmentWizard({ onClose, onHardwareChanged, onError, supp
 
   if (!created) {
     return <form className="panel enrollment-panel" onSubmit={(event) => void submit(event)}>
-      <span className="eyebrow">SECURE NODE ENROLLMENT</span>
-      <div className="panel-header"><div><h2>Enroll a compute node</h2><p>Create one short-lived token for one node identity.</p></div><button type="button" className="icon-action" aria-label="Close enrollment wizard" onClick={onClose}>×</button></div>
-      {!sessionCredential ? <label>Admin API key<input type="password" required value={adminToken} onChange={(event) => setAdminToken(event.target.value)} autoComplete="off" /></label> : <p className="role-note">Enrollment is authorized with your verified admin session.</p>}
-      <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="RC canary node" autoComplete="off" /></label>
-      <label>Node role<input value={role} onChange={(event) => setRole(event.target.value)} placeholder="worker" autoComplete="off" /></label>
+      <span className="eyebrow">Beveiligde node-inschrijving</span>
+      <div className="panel-header"><div><h2>Rekennode inschrijven</h2><p>Maak één kortlevend token voor één nodeidentiteit.</p></div><button type="button" className="icon-action" aria-label="Inschrijvingswizard sluiten" onClick={onClose}>×</button></div>
+      {!sessionCredential ? <label>Admin-API-sleutel<input type="password" required value={adminToken} onChange={(event) => setAdminToken(event.target.value)} autoComplete="off" /></label> : <p className="role-note">Inschrijving wordt geautoriseerd met je geverifieerde beheerderssessie.</p>}
+      <label>Weergavenaam<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="RC canary node" autoComplete="off" /></label>
+      <label>Noderol<input value={role} onChange={(event) => setRole(event.target.value)} placeholder="worker" autoComplete="off" /></label>
       <label>Labels (JSON)<input value={labelsJson} onChange={(event) => setLabelsJson(event.target.value)} spellCheck={false} /></label>
       <fieldset className="agent-image-source">
-        <legend>Node Agent image source</legend>
-        <label><input type="radio" name="agent-image-source" value="bundle" checked={agentImageMode === "bundle"} onChange={() => setAgentImageMode("bundle")} />Local v1.3.0-rc.1 release bundle</label>
-        <label><input type="radio" name="agent-image-source" value="registry" checked={agentImageMode === "registry"} onChange={() => setAgentImageMode("registry")} />Registry image pinned by digest</label>
+        <legend>Bron van het Node Agent-image</legend>
+        <label><input type="radio" name="agent-image-source" value="bundle" checked={agentImageMode === "bundle"} onChange={() => setAgentImageMode("bundle")} />Lokale v1.3.0-rc.1-releasebundel</label>
+        <label><input type="radio" name="agent-image-source" value="registry" checked={agentImageMode === "registry"} onChange={() => setAgentImageMode("registry")} />Registry-image vastgepind op digest</label>
       </fieldset>
       {agentImageMode === "bundle" ? <>
-        <label>Node Agent image entry from the release manifest<textarea value={releaseImageEntry} onChange={(event) => setReleaseImageEntry(event.target.value)} rows={7} spellCheck={false} placeholder='Paste images.modelforge-node-agent from modelforge-1.3.0-rc.1-release-manifest.json' aria-invalid={!validatedAgentImage.ok} /></label>
-        <p className="role-note">Verify SHA256SUMS and load the four-image tar first. Paste the matching manifest entry; the wizard checks its tag, architecture, exact RootFS layers, and every OCI label. It ignores the build-host image ID because Docker can rewrite it during load.</p>
+        <label>Node Agent-imagegegevens uit het releasemanifest<textarea value={releaseImageEntry} onChange={(event) => setReleaseImageEntry(event.target.value)} rows={7} spellCheck={false} placeholder='Plak images.modelforge-node-agent uit modelforge-1.3.0-rc.1-release-manifest.json' aria-invalid={!validatedAgentImage.ok} /></label>
+        <p className="role-note">Controleer eerst SHA256SUMS en laad de tar met vier images. Plak de bijbehorende manifestregel; de wizard controleert de tag, de architectuur, de exacte RootFS-lagen en elk OCI-label. Het image-ID van de buildhost wordt genegeerd, omdat Docker dat tijdens het laden kan herschrijven.</p>
       </> : <>
-        <label>Exact Node Agent registry image digest<input value={registryImageReference} onChange={(event) => setRegistryImageReference(event.target.value)} placeholder="registry.example.net/team/modelforge-node-agent@sha256:<64 hex characters>" autoComplete="off" aria-invalid={!validatedAgentImage.ok} /></label>
-        <p className="role-note">The generated command pulls this immutable digest, verifies the local RepoDigest, and prevents Compose from pulling another image.</p>
+        <label>Exacte digest van het Node Agent-registry-image<input value={registryImageReference} onChange={(event) => setRegistryImageReference(event.target.value)} placeholder="registry.example.net/team/modelforge-node-agent@sha256:<64 hex-tekens>" autoComplete="off" aria-invalid={!validatedAgentImage.ok} /></label>
+        <p className="role-note">Het gegenereerde commando haalt deze onveranderlijke digest op, controleert de lokale RepoDigest en voorkomt dat Compose een ander image ophaalt.</p>
       </>}
       {!validatedAgentImage.ok ? <p className="field-error" role="alert">{validatedAgentImage.message}</p> : null}
-      <label>Control plane URL<input value={controlPlaneUrl} readOnly aria-invalid={!validatedControlPlaneUrl.ok} /></label>
-      {!validatedControlPlaneUrl.ok ? <p className="field-error" role="alert">{validatedControlPlaneUrl.message}</p> : <p className="role-note">This is locked to the Console's current API origin. The node must reach this HTTPS origin; HTTP is accepted only for localhost development.</p>}
-      <label>Enrollment token expires in<select value={expiresInSeconds} onChange={(event) => setExpiresInSeconds(Number(event.target.value))}>{EXPIRY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-      <div className="eligibility-options"><label><input type="checkbox" checked={labEligible} onChange={(event) => setLabEligible(event.target.checked)} />Lab eligible</label><label><input type="checkbox" checked={benchmarkEligible} onChange={(event) => setBenchmarkEligible(event.target.checked)} />Benchmark eligible</label></div>
-      <p className="role-note">Production eligibility is locked off for RC enrollment. A canary must pass separate acceptance before an administrator can change eligibility.</p>
-      {localError ? <div className="error-banner" role="alert"><strong>Enrollment was not created</strong><span>{localError}</span></div> : null}
-      <div className="form-actions"><button type="button" onClick={onClose}>Cancel</button><button type="submit" disabled={submitting || !adminToken || !validatedControlPlaneUrl.ok || !validatedAgentImage.ok}>{submitting ? "Creating…" : "Create enrollment token"}</button></div>
+      <label>ModelForge-server-URL<input value={controlPlaneUrl} readOnly aria-invalid={!validatedControlPlaneUrl.ok} /></label>
+      {!validatedControlPlaneUrl.ok ? <p className="field-error" role="alert">{validatedControlPlaneUrl.message}</p> : <p className="role-note">Dit is vergrendeld op de huidige API-origin van de Console. De node moet deze HTTPS-origin kunnen bereiken; HTTP wordt alleen geaccepteerd voor lokale ontwikkeling (localhost).</p>}
+      <label>Inschrijvingstoken verloopt over<select value={expiresInSeconds} onChange={(event) => setExpiresInSeconds(Number(event.target.value))}>{EXPIRY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+      <div className="eligibility-options"><label><input type="checkbox" checked={labEligible} onChange={(event) => setLabEligible(event.target.checked)} />Geschikt voor lab</label><label><input type="checkbox" checked={benchmarkEligible} onChange={(event) => setBenchmarkEligible(event.target.checked)} />Geschikt voor benchmark</label></div>
+      <p className="role-note">Productiegeschiktheid is vergrendeld voor RC-inschrijving. Een canary moet eerst een aparte acceptatie doorstaan voordat een beheerder de geschiktheid kan wijzigen.</p>
+      {localError ? <div className="error-banner" role="alert"><strong>Inschrijving is niet aangemaakt</strong><span>{localError}</span></div> : null}
+      <div className="form-actions"><button type="button" onClick={onClose}>Annuleren</button><button type="submit" disabled={submitting || !adminToken || !validatedControlPlaneUrl.ok || !validatedAgentImage.ok}>{submitting ? "Aanmaken…" : "Inschrijvingstoken aanmaken"}</button></div>
     </form>;
   }
 
   return <section className="panel enrollment-panel" aria-labelledby="enrollment-result-title">
-    <span className="eyebrow">ONE-TIME ENROLLMENT</span>
-    <div className="panel-header"><div><h2 id="enrollment-result-title">Configure the node agent</h2><p>Enrollment ID <code>{created.id}</code></p></div><button type="button" className="icon-action" aria-label="Close enrollment wizard" onClick={onClose}>×</button></div>
-    <p>The token is shown once and remains in component memory only. It expires {new Date(created.expires_at).toLocaleString()} and is consumed by the first successful enrollment.</p>
-    {oneTimeToken && !isExpired ? <label>One-time enrollment token<code className="secret-output" aria-label="One-time enrollment token">{oneTimeToken}</code></label> : <p className="role-note">The one-time token has been cleared. It cannot be revealed again; create a fresh enrollment if setup did not complete.</p>}
-    {isExpired && !enrollmentSummary?.used_at ? <p className="error-banner" role="status"><strong>Token expired</strong><span>Issue a new token to continue. This token will not be shown again.</span></p> : null}
-    <div className="generated-config"><h3>Non-secret node configuration</h3><p>Save this configuration to the node agent's <code>.env</code> file. It contains no enrollment secret.</p><pre aria-label="Non-secret node configuration">{publicConfiguration}</pre></div>
-    <div className="generated-config"><h3>Safe start command</h3><p>Paste into a Bash shell from the node agent repository. It checks the selected image before prompting, disables shell tracing, reads the token without echo, creates a temporary mode-0600 env file, and removes it on success, error, or signal. After Compose starts, it verifies the container uses the prechecked local image ID.</p><pre aria-label="Safe start command">{startCommand}</pre></div>
-    {localError ? <div className="error-banner" role="alert"><strong>Readiness check needs attention</strong><span>{localError}</span></div> : null}
+    <span className="eyebrow">Eenmalige inschrijving</span>
+    <div className="panel-header"><div><h2 id="enrollment-result-title">De node-agent configureren</h2><p>Inschrijvings-ID <code>{created.id}</code></p></div><button type="button" className="icon-action" aria-label="Inschrijvingswizard sluiten" onClick={onClose}>×</button></div>
+    <p>Het token wordt één keer getoond en blijft alleen in het geheugen van de component. Het verloopt {formatDateTime(created.expires_at)} en wordt verbruikt door de eerste geslaagde inschrijving.</p>
+    {oneTimeToken && !isExpired ? <label>Eenmalig inschrijvingstoken<code className="secret-output" aria-label="Eenmalig inschrijvingstoken">{oneTimeToken}</code></label> : <p className="role-note">Het eenmalige token is gewist. Het kan niet opnieuw worden getoond; maak een nieuwe inschrijving aan als de setup niet is voltooid.</p>}
+    {isExpired && !enrollmentSummary?.used_at ? <p className="error-banner" role="status"><strong>Token verlopen</strong><span>Maak een nieuw token aan om verder te gaan. Dit token wordt niet opnieuw getoond.</span></p> : null}
+    <div className="generated-config"><h3>Niet-geheime nodeconfiguratie</h3><p>Sla deze configuratie op in het <code>.env</code>-bestand van de node-agent. Het bevat geen inschrijvingsgeheim.</p><pre aria-label="Niet-geheime nodeconfiguratie">{publicConfiguration}</pre></div>
+    <div className="generated-config"><h3>Veilig startcommando</h3><p>Plak dit in een Bash-shell vanuit de node-agent-repository. Het controleert eerst het geselecteerde image, schakelt shell-tracing uit, leest het token zonder echo, maakt een tijdelijk env-bestand met mode 0600 en verwijdert dat bij succes, fout of signaal. Nadat Compose is gestart, controleert het of de container het vooraf gecontroleerde lokale image-ID gebruikt.</p><pre aria-label="Veilig startcommando">{startCommand}</pre></div>
+    {localError ? <div className="error-banner" role="alert"><strong>Gereedheidscontrole vraagt aandacht</strong><span>{localError}</span></div> : null}
     <section className="enrollment-readiness" aria-labelledby="readiness-heading">
-      <div className="panel-header"><div><span className="eyebrow">CONNECTION · INVENTORY · HEALTH</span><h3 id="readiness-heading">Node readiness</h3></div><strong className={`readiness-verdict ${readiness.ready ? "ready" : "blocked"}`}>{readiness.ready ? "Node is ready" : "Node is not ready"}</strong></div>
-      <p>Readiness follows the exact node ID linked to this enrollment. A connection alone does not mean the node is ready.</p>
-      <ol className="readiness-checklist">{readiness.steps.map((step) => <li className={`readiness-step ${step.state}`} key={step.key}><div><strong>{step.label}</strong><span className="readiness-state">{step.state.toUpperCase()}</span></div><p>{step.detail}</p></li>)}</ol>
-      {readiness.diagnostics.length ? <div className="readiness-diagnostics"><h4>Next steps</h4><ul>{readiness.diagnostics.map((item) => <li key={item}>{item}</li>)}</ul></div> : null}
-      {enrollmentSummary?.used_at && enrollmentSummary.enrolled_node_id ? <p className="role-note">After readiness passes, remove the one-time token from the node container environment with this command; it preserves the node's persisted identity and credential:</p> : null}
-      {enrollmentSummary?.used_at && enrollmentSummary.enrolled_node_id ? <pre aria-label="Clear enrollment secret from node container">{cleanupCommand}</pre> : null}
-      <div className="form-actions"><button type="button" onClick={() => void checkReadiness()} disabled={checking}>{checking ? "Checking…" : "Check node readiness"}</button>{!enrollmentSummary?.used_at && !revoked && !isExpired ? <button type="button" onClick={() => void revokeUnusedToken()} disabled={revoking}>{revoking ? "Revoking…" : "Revoke unused token"}</button> : null}<button type="button" onClick={onClose}>Close wizard</button></div>
+      <div className="panel-header"><div><span className="eyebrow">Verbinding · inventaris · gezondheid</span><h3 id="readiness-heading">Gereedheid van de node</h3></div><strong className={`readiness-verdict ${readiness.ready ? "ready" : "blocked"}`}>{readiness.ready ? "Node is klaar" : "Node is niet klaar"}</strong></div>
+      <p>De gereedheid volgt het exacte node-ID dat aan deze inschrijving is gekoppeld. Een verbinding alleen betekent niet dat de node klaar is.</p>
+      <ol className="readiness-checklist">{readiness.steps.map((step) => <li className={`readiness-step ${step.state}`} key={step.key}><div><strong>{step.label}</strong><span className="readiness-state">{STEP_STATE_LABELS[step.state]}</span></div><p>{step.detail}</p></li>)}</ol>
+      {readiness.diagnostics.length ? <div className="readiness-diagnostics"><h4>Volgende stappen</h4><ul>{readiness.diagnostics.map((item) => <li key={item}>{item}</li>)}</ul></div> : null}
+      {enrollmentSummary?.used_at && enrollmentSummary.enrolled_node_id ? <p className="role-note">Verwijder nadat de gereedheid is gehaald het eenmalige token met dit commando uit de containeromgeving van de node; de bewaarde identiteit en credential van de node blijven behouden:</p> : null}
+      {enrollmentSummary?.used_at && enrollmentSummary.enrolled_node_id ? <pre aria-label="Inschrijvingsgeheim wissen uit nodecontainer">{cleanupCommand}</pre> : null}
+      <div className="form-actions"><button type="button" onClick={() => void checkReadiness()} disabled={checking}>{checking ? "Controleren…" : "Gereedheid van node controleren"}</button>{!enrollmentSummary?.used_at && !revoked && !isExpired ? <button type="button" onClick={() => void revokeUnusedToken()} disabled={revoking}>{revoking ? "Intrekken…" : "Ongebruikt token intrekken"}</button> : null}<button type="button" onClick={onClose}>Wizard sluiten</button></div>
     </section>
   </section>;
 }
@@ -234,11 +236,11 @@ function validateControlPlaneUrl(value: string): { ok: true; origin: string } | 
     const parsed = new URL(value.trim());
     const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname.toLowerCase());
     if ((parsed.protocol !== "https:" && !(parsed.protocol === "http:" && localHost)) || !parsed.hostname || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
-      return { ok: false, message: "Enter an HTTPS origin with no path, query, fragment, or embedded credentials. HTTP is allowed only for localhost." };
+      return { ok: false, message: "Voer een HTTPS-origin in zonder pad, query, fragment of ingebedde credentials. HTTP is alleen toegestaan voor localhost." };
     }
     return { ok: true, origin: parsed.origin };
   } catch {
-    return { ok: false, message: "Enter a valid control plane URL, such as https://models.example.net." };
+    return { ok: false, message: "Voer een geldige ModelForge-server-URL in, zoals https://models.example.net." };
   }
 }
 
@@ -252,7 +254,7 @@ function validateAgentImageReference(
     const digestPinnedReference = /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]+)?)\/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:([a-f0-9]{64})$/;
     const match = normalized.match(digestPinnedReference);
     if (!match) {
-      return { ok: false, message: "Enter a registry image reference pinned with @sha256 and 64 lowercase hex characters. Missing digests and floating tags are rejected." };
+      return { ok: false, message: "Voer een registry-imagereferentie in die is vastgepind met @sha256 en 64 kleine hex-tekens. Ontbrekende digests en zwevende tags worden geweigerd." };
     }
     return { ok: true, value: { mode: "registry", reference: normalized, digest: `sha256:${match[1]}` } };
   }
@@ -261,10 +263,10 @@ function validateAgentImageReference(
   try {
     parsed = JSON.parse(releaseImageEntry);
   } catch {
-    return { ok: false, message: "Paste the Node Agent image entry from the v1.3.0-rc.1 release manifest." };
+    return { ok: false, message: "Plak de Node Agent-imageregel uit het v1.3.0-rc.1-releasemanifest." };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { ok: false, message: "The release manifest image entry must be a JSON object." };
+    return { ok: false, message: "De imageregel in het releasemanifest moet een JSON-object zijn." };
   }
   const outer = parsed as Record<string, unknown>;
   const images = outer.images && typeof outer.images === "object" && !Array.isArray(outer.images)
@@ -272,37 +274,37 @@ function validateAgentImageReference(
     : null;
   const recordValue = images?.["modelforge-node-agent"] ?? outer;
   if (!recordValue || typeof recordValue !== "object" || Array.isArray(recordValue)) {
-    return { ok: false, message: "The release manifest must contain images.modelforge-node-agent." };
+    return { ok: false, message: "Het releasemanifest moet images.modelforge-node-agent bevatten." };
   }
   const record = recordValue as Record<string, unknown>;
   const tag = record.tag;
   const tagMatch = typeof tag === "string" ? tag.match(/^modelforge-node-agent:(\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)$/) : null;
   if (!tagMatch || tagMatch[1] !== RC_IMAGE_VERSION || (typeof outer.version === "string" && outer.version !== RC_IMAGE_VERSION)) {
-    return { ok: false, message: `The release manifest must identify the exact ${RC_IMAGE_VERSION} Node Agent tag; latest and other versions are rejected.` };
+    return { ok: false, message: `Het releasemanifest moet de exacte ${RC_IMAGE_VERSION} Node Agent-tag bevatten; latest en andere versies worden geweigerd.` };
   }
   const labels = record.labels;
   const rootfsLayers = record.rootfs_layers;
   const architecture = record.architecture;
   if (!labels || typeof labels !== "object" || Array.isArray(labels) || !Array.isArray(rootfsLayers) || rootfsLayers.length === 0 || !rootfsLayers.every((layer) => typeof layer === "string" && /^sha256:[a-f0-9]{64}$/.test(layer)) || typeof architecture !== "string" || !/^[a-z0-9_]+$/.test(architecture)) {
-    return { ok: false, message: "The release manifest must include the Node Agent architecture, RootFS layer digests, and OCI labels." };
+    return { ok: false, message: "Het releasemanifest moet de architectuur, de RootFS-laagdigests en de OCI-labels van de Node Agent bevatten." };
   }
   const imageLabels = labels as Record<string, unknown>;
   const stableLabels: Record<string, string> = {};
   for (const [key, value] of Object.entries(imageLabels)) {
     if (!OCI_LABEL_KEY_PATTERN.test(key) || typeof value !== "string" || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) {
-      return { ok: false, message: "The Node Agent release manifest contains an unexpected or invalid OCI label." };
+      return { ok: false, message: "Het releasemanifest van de Node Agent bevat een onverwacht of ongeldig OCI-label." };
     }
     stableLabels[key] = value;
   }
   for (const key of NODE_AGENT_RELEASE_LABEL_KEYS) {
     if (!stableLabels[key]) {
-      return { ok: false, message: `The Node Agent release manifest is missing OCI label ${key}.` };
+      return { ok: false, message: `Het releasemanifest van de Node Agent mist OCI-label ${key}.` };
     }
   }
   const revision = stableLabels["org.opencontainers.image.revision"];
   const version = stableLabels["org.opencontainers.image.version"];
   if (version !== RC_IMAGE_VERSION || typeof revision !== "string" || !/^[a-f0-9]{40}$/.test(revision)) {
-    return { ok: false, message: "The Node Agent manifest labels must match v1.3.0-rc.1 and include its 40-character source revision." };
+    return { ok: false, message: "De manifestlabels van de Node Agent moeten overeenkomen met v1.3.0-rc.1 en de bronrevisie van 40 tekens bevatten." };
   }
   return {
     ok: true,
@@ -313,7 +315,7 @@ function validateAgentImageReference(
 function parseLabels(source: string): Record<string, string | boolean> {
   const parsed: unknown = JSON.parse(source);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.values(parsed).some((value) => typeof value !== "string" && typeof value !== "boolean")) {
-    throw new Error("Labels must be a JSON object with string or boolean values.");
+    throw new Error("Labels moeten een JSON-object zijn met tekst- of booleanwaarden.");
   }
   return parsed as Record<string, string | boolean>;
 }
@@ -340,16 +342,16 @@ function buildImageVerificationCommands(agentImage: AgentImageIdentity, pullRegi
     const commands = pullRegistryDigest ? ["docker pull " + image] : [];
     commands.push(
       "repo_digests=$(docker image inspect --format " + shellQuote("{{range .RepoDigests}}{{println .}}{{end}}") + " " + image + ")",
-      "printf '%s\\n' \"$repo_digests\" | grep -Fxq -- " + image + " || { printf '%s\\n' 'The local image RepoDigest does not match the selected registry digest.' >&2; exit 1; }",
+      "printf '%s\\n' \"$repo_digests\" | grep -Fxq -- " + image + " || { printf '%s\\n' 'De lokale RepoDigest van het image komt niet overeen met de geselecteerde registry-digest.' >&2; exit 1; }",
       "expected_image_id=$(docker image inspect --format " + shellQuote("{{.Id}}") + " " + image + ")",
     );
     return commands;
   }
   return [
-    "actual_rootfs_layers=$(docker image inspect --format " + shellQuote("{{json .RootFS.Layers}}") + " " + image + ") || { printf '%s\\n' 'Load the frozen four-image RC bundle before starting the Node Agent.' >&2; exit 1; }",
-    "test \"$actual_rootfs_layers\" = " + shellQuote(JSON.stringify(agentImage.rootfsLayers)) + " || { printf '%s\\n' 'The loaded Node Agent RootFS layers do not match the release manifest.' >&2; exit 1; }",
+    "actual_rootfs_layers=$(docker image inspect --format " + shellQuote("{{json .RootFS.Layers}}") + " " + image + ") || { printf '%s\\n' 'Laad de bevroren RC-bundel met vier images voordat je de Node Agent start.' >&2; exit 1; }",
+    "test \"$actual_rootfs_layers\" = " + shellQuote(JSON.stringify(agentImage.rootfsLayers)) + " || { printf '%s\\n' 'De RootFS-lagen van de geladen Node Agent komen niet overeen met het releasemanifest.' >&2; exit 1; }",
     "actual_architecture=$(docker image inspect --format " + shellQuote("{{.Architecture}}") + " " + image + ")",
-    "test \"$actual_architecture\" = " + shellQuote(agentImage.architecture) + " || { printf '%s\\n' 'The loaded Node Agent architecture does not match the release manifest.' >&2; exit 1; }",
+    "test \"$actual_architecture\" = " + shellQuote(agentImage.architecture) + " || { printf '%s\\n' 'De architectuur van de geladen Node Agent komt niet overeen met het releasemanifest.' >&2; exit 1; }",
     ...buildReleaseLabelVerificationCommands(agentImage, image),
     "expected_image_id=$(docker image inspect --format " + shellQuote("{{.Id}}") + " " + image + ")",
   ];
@@ -364,7 +366,7 @@ function buildReleaseLabelVerificationCommands(
     const format = shellQuote(`{{index .Config.Labels "${key}"}}`);
     return [
       `${variable}=$(docker image inspect --format ${format} ${image})`,
-      `test "$${variable}" = ${shellQuote(value)} || { printf '%s\\n' 'A loaded Node Agent OCI label does not match the release manifest.' >&2; exit 1; }`,
+      `test "$${variable}" = ${shellQuote(value)} || { printf '%s\\n' 'Een OCI-label van de geladen Node Agent komt niet overeen met het releasemanifest.' >&2; exit 1; }`,
     ];
   });
 }
@@ -372,16 +374,16 @@ function buildReleaseLabelVerificationCommands(
 function buildComposeImageProjectionGuard(agentImage: AgentImageIdentity): string[] {
   return [
     "compose_image=$(env -u MODELFORGE_NODE_AGENT_IMAGE docker compose --env-file .env -f docker-compose.node-agent.yml config --images)",
-    "test \"$compose_image\" = " + shellQuote(agentImage.reference) + " || { printf '%s\\n' 'Compose is not configured to start the exact selected Node Agent image.' >&2; exit 1; }",
+    "test \"$compose_image\" = " + shellQuote(agentImage.reference) + " || { printf '%s\\n' 'Compose is niet ingesteld om exact het geselecteerde Node Agent-image te starten.' >&2; exit 1; }",
   ];
 }
 
 function buildPostStartImageCheck(): string[] {
   return [
     "container_id=$(env -u MODELFORGE_NODE_AGENT_IMAGE docker compose --env-file .env -f docker-compose.node-agent.yml ps -q node-agent)",
-    "test -n \"$container_id\" || { printf '%s\\n' 'Compose did not create the Node Agent container.' >&2; exit 1; }",
+    "test -n \"$container_id\" || { printf '%s\\n' 'Compose heeft de Node Agent-container niet aangemaakt.' >&2; exit 1; }",
     "container_image_id=$(docker inspect --format '{{.Image}}' \"$container_id\")",
-    "test \"$container_image_id\" = \"$expected_image_id\" || { printf '%s\\n' 'The running Node Agent container image ID differs from the verified local image.' >&2; exit 1; }",
+    "test \"$container_image_id\" = \"$expected_image_id\" || { printf '%s\\n' 'Het image-ID van de draaiende Node Agent-container wijkt af van het geverifieerde lokale image.' >&2; exit 1; }",
   ];
 }
 
@@ -391,8 +393,8 @@ function buildEnvAssignmentGuard(key: string, value: string): string[] {
   const expectedAssignment = shellQuote(`${key}=${value}`);
   return [
     `${countVariable}=$(grep -Ec ${shellQuote(assignmentPattern)} .env || true)`,
-    `test "$${countVariable}" -eq 1 || { printf '%s\\n' '${key} must be assigned exactly once in .env.' >&2; exit 1; }`,
-    `grep -Fqx -- ${expectedAssignment} .env || { printf '%s\\n' '${key} in .env does not match the selected enrollment configuration.' >&2; exit 1; }`,
+    `test "$${countVariable}" -eq 1 || { printf '%s\\n' '${key} moet precies één keer in .env zijn toegewezen.' >&2; exit 1; }`,
+    `grep -Fqx -- ${expectedAssignment} .env || { printf '%s\\n' '${key} in .env komt niet overeen met de geselecteerde inschrijvingsconfiguratie.' >&2; exit 1; }`,
   ];
 }
 
@@ -402,10 +404,10 @@ function buildStartCommand(origin: string, agentImage: AgentImageIdentity): stri
     "set -eu",
     "set -o pipefail",
     "umask 077",
-    "test -f .env || { printf '%s\\n' 'Save the non-secret node configuration to .env first.' >&2; exit 1; }",
+    "test -f .env || { printf '%s\\n' 'Sla eerst de niet-geheime nodeconfiguratie op in .env.' >&2; exit 1; }",
     ...buildEnvAssignmentGuard("MODELFORGE_AGENT_CONTROL_PLANE_URL", origin),
     ...buildEnvAssignmentGuard("MODELFORGE_NODE_AGENT_IMAGE", agentImage.reference),
-    "if grep -Eq '^[[:space:]]*(export[[:space:]]+)?MODELFORGE_AGENT_ENROLLMENT_TOKEN[[:space:]]*=' .env; then printf '%s\\n' 'Remove the enrollment token from .env before starting; keep it only in the temporary prompt file.' >&2; exit 1; fi",
+    "if grep -Eq '^[[:space:]]*(export[[:space:]]+)?MODELFORGE_AGENT_ENROLLMENT_TOKEN[[:space:]]*=' .env; then printf '%s\\n' 'Verwijder het inschrijvingstoken uit .env voordat je start; bewaar het alleen in het tijdelijke promptbestand.' >&2; exit 1; fi",
     ...buildImageVerificationCommands(agentImage, true),
     ...buildComposeImageProjectionGuard(agentImage),
     "token_env_file=$(mktemp .env.enrollment.XXXXXX)",
@@ -415,7 +417,7 @@ function buildStartCommand(origin: string, agentImage: AgentImageIdentity): stri
     "trap 'exit 130' INT",
     "trap 'exit 143' TERM",
     "chmod 600 \"$token_env_file\"",
-    "read -r -s -p 'Paste the one-time enrollment token: ' enrollment_token",
+    "read -r -s -p 'Plak het eenmalige inschrijvingstoken: ' enrollment_token",
     "printf '\\n'",
     "printf 'MODELFORGE_AGENT_ENROLLMENT_TOKEN=%s\\n' \"$enrollment_token\" > \"$token_env_file\"",
     "unset enrollment_token",
@@ -429,10 +431,10 @@ function buildCleanupCommand(origin: string, agentImage: AgentImageIdentity): st
     "set +x",
     "set -eu",
     "set -o pipefail",
-    "test -f .env || { printf '%s\\n' 'The non-secret node configuration .env file is missing.' >&2; exit 1; }",
+    "test -f .env || { printf '%s\\n' 'Het .env-bestand met de niet-geheime nodeconfiguratie ontbreekt.' >&2; exit 1; }",
     ...buildEnvAssignmentGuard("MODELFORGE_AGENT_CONTROL_PLANE_URL", origin),
     ...buildEnvAssignmentGuard("MODELFORGE_NODE_AGENT_IMAGE", agentImage.reference),
-    "if grep -Eq '^[[:space:]]*(export[[:space:]]+)?MODELFORGE_AGENT_ENROLLMENT_TOKEN[[:space:]]*=' .env; then printf '%s\\n' 'Remove the enrollment token from .env before recreating the container.' >&2; exit 1; fi",
+    "if grep -Eq '^[[:space:]]*(export[[:space:]]+)?MODELFORGE_AGENT_ENROLLMENT_TOKEN[[:space:]]*=' .env; then printf '%s\\n' 'Verwijder het inschrijvingstoken uit .env voordat je de container opnieuw aanmaakt.' >&2; exit 1; fi",
     ...buildImageVerificationCommands(agentImage, false),
     ...buildComposeImageProjectionGuard(agentImage),
     "env -u MODELFORGE_AGENT_ENROLLMENT_TOKEN -u MODELFORGE_AGENT_CONTROL_PLANE_URL -u MODELFORGE_NODE_AGENT_IMAGE docker compose --env-file .env -f docker-compose.node-agent.yml up -d --no-build --pull never --force-recreate node-agent",
@@ -449,105 +451,105 @@ function evaluateReadiness(
   const steps: ReadinessStep[] = [];
   const diagnostics: string[] = [];
   if (!summary) {
-    steps.push({ key: "enrollment", label: "Enrollment", state: "unknown", detail: "Check the enrollment record to learn whether the agent used this token." });
-    for (const [key, label] of [["connection", "Connection"], ["inventory", "Inventory"], ["protocol", "Protocol"], ["health", "Agent health"], ["telemetry", "Telemetry"]]) {
-      steps.push({ key, label, state: "unknown", detail: "UNKNOWN — no enrolled node ID has been returned yet." });
+    steps.push({ key: "enrollment", label: "Inschrijving", state: "unknown", detail: "Controleer het inschrijvingsrecord om te zien of de agent dit token heeft gebruikt." });
+    for (const [key, label] of [["connection", "Verbinding"], ["inventory", "Inventaris"], ["protocol", "Protocol"], ["health", "Agentgezondheid"], ["telemetry", "Telemetrie"]]) {
+      steps.push({ key, label, state: "unknown", detail: "Onbekend — er is nog geen node-ID van de inschrijving teruggegeven." });
     }
-    return { ready: false, steps, diagnostics: ["Check this enrollment's status. Connection and inventory cannot be attributed safely until the API links it to a node ID."] };
+    return { ready: false, steps, diagnostics: ["Controleer de status van deze inschrijving. Verbinding en inventaris kunnen pas veilig worden toegewezen als de API de inschrijving aan een node-ID koppelt."] };
   }
   if (summary.revoked_at) {
-    steps.push({ key: "enrollment", label: "Enrollment", state: "blocked", detail: "This token was revoked. Create a fresh enrollment to continue." });
-    diagnostics.push("A revoked enrollment cannot be reused; issue a new one-time token.");
+    steps.push({ key: "enrollment", label: "Inschrijving", state: "blocked", detail: "Dit token is ingetrokken. Maak een nieuwe inschrijving aan om verder te gaan." });
+    diagnostics.push("Een ingetrokken inschrijving kan niet opnieuw worden gebruikt; geef een nieuw eenmalig token uit.");
   } else if (!summary.used_at && Date.parse(summary.expires_at) <= now) {
-    steps.push({ key: "enrollment", label: "Enrollment", state: "blocked", detail: "This token expired before the agent used it." });
-    diagnostics.push("Issue a fresh token and configure the node before its expiry.");
+    steps.push({ key: "enrollment", label: "Inschrijving", state: "blocked", detail: "Dit token is verlopen voordat de agent het gebruikte." });
+    diagnostics.push("Geef een nieuw token uit en configureer de node vóór de vervaldatum.");
   } else if (!summary.used_at) {
-    steps.push({ key: "enrollment", label: "Enrollment", state: "waiting", detail: `Waiting for the agent to use this token; it expires ${new Date(summary.expires_at).toLocaleString()}.` });
-    diagnostics.push("Start the outbound Node Agent on the target host. Check its DNS, outbound HTTPS, CA trust, and startup logs if it does not enroll.");
+    steps.push({ key: "enrollment", label: "Inschrijving", state: "waiting", detail: `Wachten tot de agent dit token gebruikt; het verloopt ${formatDateTime(summary.expires_at)}.` });
+    diagnostics.push("Start de uitgaande Node Agent op de doelhost. Controleer DNS, uitgaand HTTPS, CA-vertrouwen en de opstartlogs als de agent zich niet inschrijft.");
   } else if (!summary.enrolled_node_id) {
-    steps.push({ key: "enrollment", label: "Enrollment", state: "blocked", detail: "The token was used, but the API did not return its enrolled node ID." });
-    diagnostics.push("Refresh the enrollment record. Do not infer a node by display name or hostname.");
+    steps.push({ key: "enrollment", label: "Inschrijving", state: "blocked", detail: "Het token is gebruikt, maar de API heeft het bijbehorende node-ID niet teruggegeven." });
+    diagnostics.push("Vernieuw het inschrijvingsrecord. Leid een node niet af uit de weergavenaam of hostnaam.");
   } else {
-    steps.push({ key: "enrollment", label: "Enrollment", state: "ready", detail: `Token used at ${new Date(summary.used_at).toLocaleString()} and linked to node ${summary.enrolled_node_id}.` });
+    steps.push({ key: "enrollment", label: "Inschrijving", state: "ready", detail: `Token gebruikt op ${formatDateTime(summary.used_at)} en gekoppeld aan node ${summary.enrolled_node_id}.` });
   }
 
   if (!summary.enrolled_node_id) {
-    for (const [key, label] of [["connection", "Connection"], ["inventory", "Inventory"], ["protocol", "Protocol"], ["health", "Agent health"], ["telemetry", "Telemetry"]]) {
-      steps.push({ key, label, state: "unknown", detail: "UNKNOWN — no enrolled node ID has been returned yet." });
+    for (const [key, label] of [["connection", "Verbinding"], ["inventory", "Inventaris"], ["protocol", "Protocol"], ["health", "Agentgezondheid"], ["telemetry", "Telemetrie"]]) {
+      steps.push({ key, label, state: "unknown", detail: "Onbekend — er is nog geen node-ID van de inschrijving teruggegeven." });
     }
-    if (summary.used_at && !summary.revoked_at) diagnostics.push("The enrollment record has no linked node ID. This is an incomplete API result; do not mark the node ready.");
+    if (summary.used_at && !summary.revoked_at) diagnostics.push("Het inschrijvingsrecord heeft geen gekoppeld node-ID. Dit is een onvolledig API-resultaat; markeer de node niet als klaar.");
     return { ready: false, steps, diagnostics };
   }
 
   const node = hardware?.nodes.find((item) => item.id === summary.enrolled_node_id) ?? null;
   if (!node) {
-    steps.push({ key: "connection", label: "Connection", state: "waiting", detail: `Node ${summary.enrolled_node_id} is not in the hardware inventory yet.` });
-    for (const [key, label] of [["inventory", "Inventory"], ["protocol", "Protocol"], ["health", "Agent health"], ["telemetry", "Telemetry"]]) {
-      steps.push({ key, label, state: "waiting", detail: `Waiting for hardware data for node ${summary.enrolled_node_id}.` });
+    steps.push({ key: "connection", label: "Verbinding", state: "waiting", detail: `Node ${summary.enrolled_node_id} staat nog niet in de hardware-inventaris.` });
+    for (const [key, label] of [["inventory", "Inventaris"], ["protocol", "Protocol"], ["health", "Agentgezondheid"], ["telemetry", "Telemetrie"]]) {
+      steps.push({ key, label, state: "waiting", detail: `Wachten op hardwaregegevens van node ${summary.enrolled_node_id}.` });
     }
-    diagnostics.push("Check the agent's outbound control-plane URL, TLS/CA trust, and sanitized last connection error. The enrollment token is single-use; do not retry it.");
+    diagnostics.push("Controleer de uitgaande ModelForge-server-URL van de agent, het TLS/CA-vertrouwen en de gesaneerde laatste verbindingsfout. Het inschrijvingstoken is eenmalig; probeer het niet opnieuw.");
     return { ready: false, steps, diagnostics };
   }
 
   const heartbeatAge = ageSeconds(node.last_heartbeat_at, now);
   if (node.liveness === "online") {
-    steps.push({ key: "connection", label: "Connection", state: "ready", detail: `Heartbeat is online; last heartbeat ${formatAge(heartbeatAge)}.` });
+    steps.push({ key: "connection", label: "Verbinding", state: "ready", detail: `Heartbeat is online; laatste heartbeat ${formatAge(heartbeatAge)}.` });
   } else {
-    steps.push({ key: "connection", label: "Connection", state: "blocked", detail: `Liveness is ${node.liveness}; heartbeat age ${formatAge(heartbeatAge)}.${node.last_connection_error ? ` Last sanitized connection error: ${node.last_connection_error}` : ""}` });
-    diagnostics.push("Check the control-plane URL and outbound HTTPS from the node. Review the agent container's sanitized status, then confirm the node's persisted state volume is mounted.");
+    steps.push({ key: "connection", label: "Verbinding", state: "blocked", detail: `Liveness is ${node.liveness}; heartbeat-leeftijd ${formatAge(heartbeatAge)}.${node.last_connection_error ? ` Laatste gesaneerde verbindingsfout: ${node.last_connection_error}` : ""}` });
+    diagnostics.push("Controleer de ModelForge-server-URL en het uitgaande HTTPS-verkeer vanaf de node. Bekijk de gesaneerde status van de agentcontainer en controleer daarna of het persistente statusvolume van de node is gekoppeld.");
   }
 
   const inventoryAge = node.inventory_age_seconds ?? ageSeconds(node.last_inventory_received_at, now);
   if (!node.last_inventory_received_at || inventoryAge === null) {
-    steps.push({ key: "inventory", label: "Inventory", state: "waiting", detail: "No node inventory report has been received yet." });
-    diagnostics.push("Check NVIDIA preflight and the agent's inventory publication status. A CPU-only node must use accelerator mode `cpu` or `auto`.");
+    steps.push({ key: "inventory", label: "Inventaris", state: "waiting", detail: "Er is nog geen inventarisrapport van de node ontvangen." });
+    diagnostics.push("Controleer de NVIDIA-preflight en de publicatiestatus van de agentinventaris. Een node met alleen CPU moet accelerator-modus `cpu` of `auto` gebruiken.");
   } else if (inventoryAge > INVENTORY_MAX_AGE_SECONDS) {
-    steps.push({ key: "inventory", label: "Inventory", state: "blocked", detail: `Inventory is stale: age ${formatAge(inventoryAge)}; the wizard requires a report within 10 minutes.` });
-    diagnostics.push("Check the configured inventory interval, the agent's publication errors, and whether its identity is publishing to this control plane.");
+    steps.push({ key: "inventory", label: "Inventaris", state: "blocked", detail: `Inventaris is verouderd: leeftijd ${formatAge(inventoryAge)}; de wizard vereist een rapport binnen 10 minuten.` });
+    diagnostics.push("Controleer het ingestelde inventarisinterval, de publicatiefouten van de agent en of zijn identiteit naar deze ModelForge-server publiceert.");
   } else {
-    steps.push({ key: "inventory", label: "Inventory", state: "ready", detail: `Inventory received ${formatAge(inventoryAge)} ago: ${node.accelerators.length} accelerator(s), ${node.storage.length} storage root(s).` });
+    steps.push({ key: "inventory", label: "Inventaris", state: "ready", detail: `Inventaris ${formatAge(inventoryAge)} geleden ontvangen: ${node.accelerators.length} accelerator(s), ${node.storage.length} opslagroot(s).` });
   }
 
   if (node.protocol_version === null || node.protocol_version === undefined) {
-    steps.push({ key: "protocol", label: "Protocol", state: "waiting", detail: "The agent has not reported a protocol version." });
-    diagnostics.push("Check the agent version and its heartbeat publication. The control plane cannot confirm compatibility without a protocol version.");
+    steps.push({ key: "protocol", label: "Protocol", state: "waiting", detail: "De agent heeft geen protocolversie gemeld." });
+    diagnostics.push("Controleer de agentversie en de heartbeat-publicatie. De ModelForge-server kan de compatibiliteit niet bevestigen zonder protocolversie.");
   } else if (!supportedProtocols.length) {
-    steps.push({ key: "protocol", label: "Protocol", state: "unknown", detail: `Agent reports protocol ${node.protocol_version}; supported control-plane versions are not loaded.` });
-    diagnostics.push("Refresh the Console's control-plane version information, then check readiness again.");
+    steps.push({ key: "protocol", label: "Protocol", state: "unknown", detail: `Agent meldt protocol ${node.protocol_version}; de ondersteunde versies van de ModelForge-server zijn niet geladen.` });
+    diagnostics.push("Vernieuw de versie-informatie van de ModelForge-server in de Console en controleer de gereedheid daarna opnieuw.");
   } else if (!supportedProtocols.includes(node.protocol_version)) {
-    steps.push({ key: "protocol", label: "Protocol", state: "blocked", detail: `Agent protocol ${node.protocol_version} is unsupported; the control plane supports ${supportedProtocols.join(", ")}.` });
-    diagnostics.push("Install a Node Agent release that supports one of the listed protocol versions, then check readiness again.");
+    steps.push({ key: "protocol", label: "Protocol", state: "blocked", detail: `Agentprotocol ${node.protocol_version} wordt niet ondersteund; de ModelForge-server ondersteunt ${supportedProtocols.join(", ")}.` });
+    diagnostics.push("Installeer een Node Agent-release die een van de genoemde protocolversies ondersteunt en controleer de gereedheid daarna opnieuw.");
   } else {
-    steps.push({ key: "protocol", label: "Protocol", state: "ready", detail: `Agent protocol ${node.protocol_version} is supported by this control plane.` });
+    steps.push({ key: "protocol", label: "Protocol", state: "ready", detail: `Agentprotocol ${node.protocol_version} wordt ondersteund door deze ModelForge-server.` });
   }
 
   if (!node.enabled) {
-    steps.push({ key: "health", label: "Agent health", state: "blocked", detail: "The node is disabled; the control plane will not schedule work on it." });
-    diagnostics.push("Enable the node only after confirming its inventory, protocol compatibility, and credential status.");
+    steps.push({ key: "health", label: "Agentgezondheid", state: "blocked", detail: "De node is uitgeschakeld; de ModelForge-server plant er geen werk op in." });
+    diagnostics.push("Schakel de node pas in nadat je inventaris, protocolcompatibiliteit en credentialstatus hebt bevestigd.");
   } else if (node.agent_health === "healthy") {
-    steps.push({ key: "health", label: "Agent health", state: "ready", detail: "The node is enabled and the agent credential and protocol are accepted." });
+    steps.push({ key: "health", label: "Agentgezondheid", state: "ready", detail: "De node is ingeschakeld en de agentcredential en het protocol worden geaccepteerd." });
   } else {
     const state: StepState = node.agent_health === "unknown" ? "waiting" : "blocked";
     const detail = node.agent_health === "incompatible"
-      ? `Agent health is incompatible (protocol ${node.protocol_version ?? "unknown"}).`
+      ? `Agentgezondheid is incompatibel (protocol ${node.protocol_version ?? "onbekend"}).`
       : node.agent_health === "revoked"
-        ? "Agent health is revoked; the node credential is no longer accepted."
-        : "The control plane has not confirmed agent health yet.";
-    steps.push({ key: "health", label: "Agent health", state, detail });
+        ? "Agentgezondheid is ingetrokken; de nodecredential wordt niet meer geaccepteerd."
+        : "De ModelForge-server heeft de agentgezondheid nog niet bevestigd.";
+    steps.push({ key: "health", label: "Agentgezondheid", state, detail });
     diagnostics.push(node.agent_health === "revoked"
-      ? "Use the supported node credential recovery flow with a fresh one-time enrollment; the old credential remains revoked."
-      : "Check that the node is enabled and that its credential is current. Protocol incompatibility requires a compatible Node Agent release.");
+      ? "Gebruik de ondersteunde herstelprocedure voor nodecredentials met een nieuwe eenmalige inschrijving; de oude credential blijft ingetrokken."
+      : "Controleer of de node is ingeschakeld en of zijn credential actueel is. Bij protocolincompatibiliteit is een compatibele Node Agent-release nodig.");
   }
 
   const telemetryAge = node.telemetry_age_seconds ?? ageSeconds(node.last_telemetry_received_at, now);
   if (!node.last_telemetry_received_at || telemetryAge === null) {
-    steps.push({ key: "telemetry", label: "Telemetry", state: "waiting", detail: "No telemetry report has been received yet." });
-    diagnostics.push("Check the agent's telemetry publication status and the latest agent connection error.");
+    steps.push({ key: "telemetry", label: "Telemetrie", state: "waiting", detail: "Er is nog geen telemetrierapport ontvangen." });
+    diagnostics.push("Controleer de telemetriepublicatiestatus van de agent en de laatste verbindingsfout van de agent.");
   } else if (telemetryAge > TELEMETRY_MAX_AGE_SECONDS) {
-    steps.push({ key: "telemetry", label: "Telemetry", state: "blocked", detail: `Telemetry is stale: telemetry age ${formatAge(telemetryAge)} (default freshness limit 90 seconds).` });
-    diagnostics.push("Check the configured telemetry freshness limit, telemetry collection, and agent publication errors.");
+    steps.push({ key: "telemetry", label: "Telemetrie", state: "blocked", detail: `Telemetrie is verouderd: telemetrieleeftijd ${formatAge(telemetryAge)} (standaard actualiteitslimiet 90 seconden).` });
+    diagnostics.push("Controleer de ingestelde actualiteitslimiet voor telemetrie, de telemetrieverzameling en de publicatiefouten van de agent.");
   } else {
-    steps.push({ key: "telemetry", label: "Telemetry", state: "ready", detail: `Telemetry age: ${formatAge(telemetryAge)}.` });
+    steps.push({ key: "telemetry", label: "Telemetrie", state: "ready", detail: `Telemetrieleeftijd: ${formatAge(telemetryAge)}.` });
   }
 
   return { ready: steps.every((step) => step.state === "ready"), steps, diagnostics: [...new Set(diagnostics)] };
@@ -560,8 +562,8 @@ function ageSeconds(value: string | null | undefined, now: number): number | nul
 }
 
 function formatAge(seconds: number | null): string {
-  if (seconds === null) return "unknown";
+  if (seconds === null) return "onbekend";
   if (seconds < 60) return `${seconds}s`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  return `${Math.floor(seconds / 3600)}u ${Math.floor((seconds % 3600) / 60)}m`;
 }

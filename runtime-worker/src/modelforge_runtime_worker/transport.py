@@ -82,6 +82,16 @@ class RuntimeTransport:
             or {}
         )
 
+    def post_serving_job_chunk(
+        self, job_id: str, credential: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return (
+            self._request(
+                "POST", f"/api/v1/agent/serving-jobs/{job_id}/chunks", credential, payload
+            )
+            or {}
+        )
+
     def check_serving_job_cancellation(
         self, job_id: str, credential: str, payload: dict[str, Any]
     ) -> dict[str, Any]:

@@ -1,5 +1,6 @@
 import type { PublicRelease } from "../lib/api";
 import { compareBuildIdentity, shortBuildIdentity, type BuildStamp } from "../lib/build-identity";
+import { formatDateTime } from "../lib/format";
 
 export function BuildIdentitySummary({ web, api }: { web: BuildStamp; api: PublicRelease | null }) {
   const comparison = compareBuildIdentity(web, api);
@@ -16,12 +17,12 @@ export function BuildIdentitySummary({ web, api }: { web: BuildStamp; api: Publi
         <div><dt>Agentprotocol</dt><dd>{api?.compatibility?.agent_protocol_version ?? "UNKNOWN"}</dd></div>
         <div><dt>API-image digest (gerapporteerd)</dt><dd><code>{api?.image_digest ?? "UNKNOWN"}</code></dd></div>
       </dl>
-      <section className="release-provenance" aria-label="Vier-image provenance">
+      <section className="release-provenance" aria-label="Herkomst van de vier images">
         <div className="release-provenance-heading">
-          <strong>Vier-image provenance</strong>
+          <strong>Herkomst van de vier images</strong>
           <span className="status-chip unverified">UNKNOWN</span>
         </div>
-        <p>De publieke versie-API levert geen exacte release-manifest, SBOM of provenancebestand voor deze candidate. De gemelde API-digest is op zichzelf geen bewijs van de provenance van alle vier images.</p>
+        <p>De publieke versie-API levert geen exacte release-manifest, SBOM of herkomstbestand voor deze kandidaat. De gemelde API-digest is op zichzelf geen bewijs van de herkomst van alle vier images.</p>
         <dl>
           <div><dt>API-image digest</dt><dd><code>{api?.image_digest ?? "UNKNOWN"}</code></dd></div>
           <div><dt>Console-image digest</dt><dd>UNKNOWN</dd></div>
@@ -29,7 +30,7 @@ export function BuildIdentitySummary({ web, api }: { web: BuildStamp; api: Publi
           <div><dt>Runtime Worker-image digest</dt><dd>UNKNOWN</dd></div>
         </dl>
       </section>
-      {web.built_at || api?.built_at ? <small>Console gebouwd: {web.built_at ? new Date(web.built_at).toLocaleString() : "onbekend"} · API gebouwd: {api?.built_at ? new Date(api.built_at).toLocaleString() : "onbekend"}</small> : null}
+      {web.built_at || api?.built_at ? <small>Console gebouwd: {web.built_at ? formatDateTime(web.built_at) : "onbekend"} · API gebouwd: {api?.built_at ? formatDateTime(api.built_at) : "onbekend"}</small> : null}
     </div>
   </details>;
 }

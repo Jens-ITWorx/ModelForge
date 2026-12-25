@@ -18,6 +18,32 @@ class ServingModel(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
 
+def _served_capability(value: str, fixed: frozenset[str]) -> str:
+    """Accept a fixed capability key or any chat capability key from the contract catalog."""
+
+    if value in fixed:
+        return value
+    # Local import: the domain layer must not import services at module load.
+    from modelforge_api.services.chat_capabilities import is_chat_capability
+    from modelforge_api.services.manifest_registry import get_manifest_registry
+
+    if is_chat_capability(value, get_manifest_registry()):
+        return value
+    raise ValueError(f"{value} is not a served capability")
+
+
+_APPROVAL_CAPABILITIES = frozenset({"rag.embedding"})
+_MODALITY_CAPABILITIES = frozenset(
+    {
+        "rag.embedding",
+        "rag.reranking",
+        "document.ocr",
+        "vision.embedding",
+        "speech.transcription",
+    }
+)
+
+
 class SupplyChainReview(ServingModel):
     exact_revision_reviewed: Literal[True]
     artifact_hashes_reviewed: Literal[True]
@@ -33,12 +59,18 @@ class SupplyChainReview(ServingModel):
 
 
 class ProductionApprovalCreate(ServingModel):
-    capability: Literal["rag.embedding", "assistant.ops"] = "rag.embedding"
-    contract_version: Literal[1] = 1
+    # rag.embedding or a chat capability key from the catalog (assistant.ops included).
+    capability: str = "rag.embedding"
+    contract_version: int = Field(default=1, ge=1)
     approved_by: str = Field(min_length=1, max_length=255)
     reason: str = Field(min_length=16, max_length=4000)
     supply_chain_review: SupplyChainReview
     deployment_config: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("capability")
+    @classmethod
+    def served_capability(cls, value: str) -> str:
+        return _served_capability(value, _APPROVAL_CAPABILITIES)
 
     @model_validator(mode="after")
     def embedding_format_review(self) -> ProductionApprovalCreate:
@@ -319,19 +351,18 @@ class EmbeddingInvokeRequest(ServingModel):
 class CapabilityExperimentCreate(ServingModel):
     route_key: str = Field(min_length=3, max_length=128, pattern=r"^[a-z][a-z0-9-]+$")
     execution_approval_id: uuid.UUID
-    capability: Literal[
-        "rag.embedding",
-        "rag.reranking",
-        "document.ocr",
-        "vision.embedding",
-        "speech.transcription",
-        "assistant.ops",
-    ] = "rag.embedding"
+    # A modality capability or a chat capability key from the catalog (assistant.ops included).
+    capability: str = "rag.embedding"
     purpose: str = Field(min_length=16, max_length=2000)
     expected_dimension: int = Field(default=1024, ge=32, le=8192)
     residency_policy: Literal["keep_warm", "load_on_demand"] = "keep_warm"
     keep_warm_seconds: int = Field(default=300, ge=5, le=86400)
     max_queue_depth: int = Field(default=16, ge=1, le=1024)
+
+    @field_validator("capability")
+    @classmethod
+    def served_capability(cls, value: str) -> str:
+        return _served_capability(value, _MODALITY_CAPABILITIES)
 
 
 class CapabilityExperimentResponse(ServingModel):
@@ -647,6 +678,9 @@ class SchedulerBudgetResponse(ServingModel):
     invariant_delta_bytes: int = 0
     policy_revision: str = "m10-v1"
     observed_at: datetime | None
+    observation_state: Literal["MEASURED", "STALE", "UNAVAILABLE", "CLOCK_SKEW"] = "UNAVAILABLE"
+    observed_free_vram_bytes: int | None = None
+    telemetry_stale_after_seconds: int | None = None
 
 
 class PlacementPlanRequest(ServingModel):
@@ -762,14 +796,8 @@ class AgentServingJobLease(ServingModel):
     expected_manifest: dict[str, Any]
     runtime_profile: dict[str, Any]
     runtime_environment: dict[str, Any]
-    capability: Literal[
-        "rag.embedding",
-        "rag.reranking",
-        "document.ocr",
-        "vision.embedding",
-        "speech.transcription",
-        "assistant.ops",
-    ] = "rag.embedding"
+    # A modality capability or a chat capability key from the catalog (assistant.ops included).
+    capability: str = "rag.embedding"
     embedding_space_id: uuid.UUID | None = None
     expected_dimension: int | None = Field(default=None, ge=32, le=8192)
     normalize: Literal[True] | None = True
@@ -781,6 +809,11 @@ class AgentServingJobLease(ServingModel):
     modality_payload: dict[str, Any] | None = None
     request_id: uuid.UUID | None = None
     lab_run_id: uuid.UUID | None = None
+
+    @field_validator("capability")
+    @classmethod
+    def served_capability(cls, value: str) -> str:
+        return _served_capability(value, _MODALITY_CAPABILITIES)
 
     @model_validator(mode="after")
     def validate_capability_payload(self) -> AgentServingJobLease:
@@ -822,6 +855,14 @@ class AgentServingJobFailure(ServingModel):
     failure_message: str = Field(min_length=1, max_length=2000)
     state: str = "failed"
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentServingJobChunk(ServingModel):
+    """One streamed chat delta from the worker; `sequence` counts from 0 without gaps."""
+
+    lease_token: str = Field(min_length=32, max_length=512)
+    sequence: int = Field(ge=0)
+    delta: dict[str, Any]
 
 
 class AgentServingJobCancellationCheck(ServingModel):

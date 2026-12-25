@@ -90,10 +90,10 @@ function setup(runHistory: BenchmarkRunResponse[] = []) {
 }
 
 function selectTarget() {
-  fireEvent.change(screen.getByLabelText("Performance suite"), { target: { value: suite.id } });
-  fireEvent.change(screen.getByLabelText("LAB-ready embedding candidate"), { target: { value: candidate.id } });
-  fireEvent.change(screen.getByLabelText("Capability deployment"), { target: { value: deployment.id } });
-  fireEvent.change(screen.getByLabelText("Active experiment route"), { target: { value: route.id } });
+  fireEvent.change(screen.getByLabelText("Prestatiesuite"), { target: { value: suite.id } });
+  fireEvent.change(screen.getByLabelText("LAB-klare embeddingkandidaat"), { target: { value: candidate.id } });
+  fireEvent.change(screen.getByLabelText("Capability-deployment"), { target: { value: deployment.id } });
+  fireEvent.change(screen.getByLabelText("Actieve experimentroute"), { target: { value: route.id } });
 }
 
 beforeEach(() => { setOperatorCredential("synthetic-operator-only"); });
@@ -118,30 +118,30 @@ describe("LAB performance benchmark workspace", () => {
       .mockResolvedValueOnce(run("accepted"));
     render(<BenchmarkWorkspace role="operator" />);
 
-    const routeSelect = await screen.findByLabelText("Active experiment route");
-    expect(screen.getByLabelText("Performance suite")).toHaveValue(suite.id);
-    expect(screen.getByLabelText("LAB-ready embedding candidate")).toHaveValue("");
+    const routeSelect = await screen.findByLabelText("Actieve experimentroute");
+    expect(screen.getByLabelText("Prestatiesuite")).toHaveValue(suite.id);
+    expect(screen.getByLabelText("LAB-klare embeddingkandidaat")).toHaveValue("");
     expect(within(routeSelect).queryByRole("option", { name: /route-other/ })).not.toBeInTheDocument();
     selectTarget();
-    expect(within(screen.getByLabelText("Capability deployment")).queryByRole("option", { name: /deployment-lab/ })).not.toBeInTheDocument();
-    expect(within(screen.getByLabelText("Capability deployment")).queryByRole("option", { name: /deployment-unapproved/ })).not.toBeInTheDocument();
+    expect(within(screen.getByLabelText("Capability-deployment")).queryByRole("option", { name: /deployment-lab/ })).not.toBeInTheDocument();
+    expect(within(screen.getByLabelText("Capability-deployment")).queryByRole("option", { name: /deployment-unapproved/ })).not.toBeInTheDocument();
     expect(within(routeSelect).queryByRole("option", { name: /route-lab/ })).not.toBeInTheDocument();
-    const startButton = screen.getByRole("button", { name: "Start benchmark" });
+    const startButton = screen.getByRole("button", { name: "Benchmark starten" });
     expect(startButton).toBeEnabled();
     fireEvent.click(startButton);
     expect(await screen.findByRole("alert")).toHaveTextContent("Connection closed before response.");
-    fireEvent.click(screen.getByRole("button", { name: "Retry same start request" }));
-    await screen.findByText(/Benchmark benchmark-1 accepted/);
+    fireEvent.click(screen.getByRole("button", { name: "Zelfde startverzoek opnieuw proberen" }));
+    await screen.findByText(/Benchmark benchmark-1 aanvaard/);
 
     expect(start).toHaveBeenCalledTimes(2);
     expect(start.mock.calls[0][0]).toEqual({ capability: "rag.embedding@1", suite_id: suite.id, target,
       deployment_id: deployment.id, experiment_route_id: route.id });
     expect(start.mock.calls[1][0]).toEqual(start.mock.calls[0][0]);
     expect(start.mock.calls[1][1]).toBe(start.mock.calls[0][1]);
-    expect(screen.getByText(/Production traffic stays on its current route/)).toBeInTheDocument();
+    expect(screen.getByText(/Productieverkeer blijft op zijn huidige route/)).toBeInTheDocument();
   });
 
-  it("shows UNKNOWN for absent target-matched telemetry and keeps project quality explicitly unavailable", async () => {
+  it("shows Onbekend for absent target-matched telemetry and keeps project quality explicitly unavailable", async () => {
     const completed = run("completed");
     completed.progress.completed_invocations = 4;
     completed.completed_at = "2026-09-24T10:04:00Z";
@@ -150,13 +150,13 @@ describe("LAB performance benchmark workspace", () => {
     vi.spyOn(api, "benchmarkRun").mockResolvedValue(completed);
     render(<BenchmarkWorkspace role="operator" />);
 
-    await screen.findByText("Project quality is not measured by this suite.");
-    const telemetry = screen.getByLabelText("Target-matched GPU and VRAM telemetry");
-    expect(within(telemetry).getByText("GPU telemetry").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(within(telemetry).getByText("Peak used VRAM").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(within(telemetry).getByText("Peak GPU utilization").closest("article")).toHaveTextContent("UNKNOWN");
-    expect(screen.getByText(/Recall@k, MRR and NDCG@k remain UNKNOWN/)).toBeInTheDocument();
-    expect(screen.getByText(/does not change production routing/)).toBeInTheDocument();
+    await screen.findByText("Projectkwaliteit wordt door deze suite niet gemeten.");
+    const telemetry = screen.getByLabelText("GPU- en VRAM-telemetrie van het gekozen doel");
+    expect(within(telemetry).getByText("GPU-telemetrie").closest("article")).toHaveTextContent("Onbekend");
+    expect(within(telemetry).getByText("Piek gebruikt VRAM").closest("article")).toHaveTextContent("Onbekend");
+    expect(within(telemetry).getByText("Piek GPU-gebruik").closest("article")).toHaveTextContent("Onbekend");
+    expect(screen.getByText(/Recall@k, MRR en NDCG@k blijven onbekend/)).toBeInTheDocument();
+    expect(screen.getByText(/wijzigt de productieroutering niet/)).toBeInTheDocument();
   });
 
   it("loads older benchmark runs with the opaque continuation cursor", async () => {
@@ -169,11 +169,11 @@ describe("LAB performance benchmark workspace", () => {
     );
     render(<BenchmarkWorkspace role="operator" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Load more runs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Meer runs laden" }));
 
     expect(await screen.findByText(/benchmark-older/)).toBeInTheDocument();
     expect(historyPage).toHaveBeenNthCalledWith(2, "opaque-history-cursor");
-    expect(screen.queryByRole("button", { name: "Load more runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Meer runs laden" })).not.toBeInTheDocument();
   });
 
   it("restarts the continuation after both refresh paths move the newest page boundary", async () => {
@@ -203,20 +203,20 @@ describe("LAB performance benchmark workspace", () => {
     );
     render(<BenchmarkWorkspace role="operator" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Load more runs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Meer runs laden" }));
     expect(await screen.findByText(/benchmark-previously-loaded/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh benchmark runs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Benchmarkruns vernieuwen" }));
     expect(await screen.findByText(/benchmark-poll-00/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load more runs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Meer runs laden" }));
     expect(await screen.findByText(/benchmark-poll-gap/)).toBeInTheDocument();
     expect(historyPage).toHaveBeenNthCalledWith(4, "cursor-after-poll-page");
 
     historyPage.mockRejectedValueOnce(new Error("temporary history outage"));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh benchmark runs" }));
-    await screen.findByText("Benchmark data could not be refreshed");
-    fireEvent.click(screen.getByRole("button", { name: "Retry data load" }));
+    fireEvent.click(screen.getByRole("button", { name: "Benchmarkruns vernieuwen" }));
+    await screen.findByText("Benchmarkgegevens konden niet vernieuwd worden");
+    fireEvent.click(screen.getByRole("button", { name: "Gegevens opnieuw laden" }));
     expect(await screen.findByText(/benchmark-load-00/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load more runs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Meer runs laden" }));
     expect(await screen.findByText(/benchmark-load-gap/)).toBeInTheDocument();
     expect(historyPage).toHaveBeenNthCalledWith(7, "cursor-after-full-load-page");
   });
@@ -227,11 +227,11 @@ describe("LAB performance benchmark workspace", () => {
     const cancel = vi.spyOn(api, "cancelBenchmarkRun").mockResolvedValue(run("cancel_requested"));
     render(<BenchmarkWorkspace role="operator" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run annuleren" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith(running.id));
-    expect(await screen.findAllByText("cancel requested")).toHaveLength(2);
-    expect(screen.getByText(/Cancellation was requested/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+    expect(await screen.findAllByText("annulering aangevraagd")).toHaveLength(2);
+    expect(screen.getByText(/Annulering is aangevraagd/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run annuleren" })).not.toBeInTheDocument();
   });
 
   it("does not call operator-only LAB endpoints for a viewer", async () => {
@@ -239,7 +239,7 @@ describe("LAB performance benchmark workspace", () => {
     clearOperatorCredential();
     render(<BenchmarkWorkspace role="viewer" />);
 
-    expect(await screen.findByRole("status")).toHaveTextContent("operator or administrator session is required");
+    expect(await screen.findByRole("status")).toHaveTextContent("operator- of beheerderssessie is vereist");
     await waitFor(() => expect(api.benchmarkSuites).not.toHaveBeenCalled());
     expect(api.benchmarkRuns).not.toHaveBeenCalled();
   });

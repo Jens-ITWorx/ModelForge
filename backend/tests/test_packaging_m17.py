@@ -293,6 +293,7 @@ def test_the_release_package_includes_what_an_operator_needs_to_install() -> Non
         "config",
         "deploy/validation",
         "scripts/bootstrap.py",
+        "scripts/chat_qualification_eval.py",
         "scripts/stage_ollama_assistant_artifacts.py",
         "scripts/assistant_qualification_eval.py",
         "scripts/preflight.py",
@@ -696,3 +697,14 @@ def test_no_test_silently_requires_a_live_database() -> None:
         "no test may name a PostgreSQL DSN; the suite runs against SQLite"
     )
     assert uses_client > 0
+
+
+@pytest.mark.parametrize("compose", ["docker-compose.yml", "docker-compose.dr.yml"])
+def test_the_api_healthcheck_starts_no_python_interpreter(compose: str) -> None:
+    # A Python healthcheck cost about 0.5 s of CPU every 10 s: 5-7 % of a core while idle.
+    text = (ROOT / compose).read_text("utf-8")
+    checks = re.findall(r"test:\s*\[([^\]]*health/live[^\]]*)\]", text)
+    assert checks
+    for check in checks:
+        assert '"python"' not in check
+        assert "localhost" not in check

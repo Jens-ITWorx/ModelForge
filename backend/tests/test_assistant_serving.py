@@ -494,3 +494,110 @@ def test_drain_whose_unload_failed_is_retried_until_the_worker_confirms_cold(
     )
     assert residency.state == "cold" and residency.measured_resident_vram_bytes == 0
     assert service.reconcile()["unloads_queued"] == 0
+
+
+class FailingOpsService(AssistantInlineService):
+    """The ops worker refuses the invoke with a chat-style input code."""
+
+    failure_code = "INPUT_TOO_LONG"
+
+    def _wait_job(self, job_id: uuid.UUID, deadline: float):
+        job = self.repo.job(job_id)
+        if job.operation != "invoke":
+            return super()._wait_job(job_id, deadline)
+        node = self.repo.node(job.compute_node_id)
+        lease = self.claim_next(node)
+        assert lease is not None and lease.job_id == job_id
+        self.fail_job(
+            job_id,
+            node,
+            AgentServingJobFailure(
+                lease_token=lease.lease_token,
+                worker_instance_id="assistant-inline",
+                failure_code=self.failure_code,
+                failure_message="assistant input exceeds the qualified context budget",
+                state="warm",
+            ),
+        )
+        return ServingService._wait_job(self, job_id, deadline)
+
+
+@pytest.mark.parametrize("code", ["INPUT_TOO_LONG", "INVALID_INPUT"])
+def test_ops_worker_input_failure_stays_a_503(session: Session, code: str) -> None:
+    # The chat status remap (413/422) is for the OpenAI chat catalog only; assistant.ops@1
+    # (ADR 0060) keeps its 503 for every worker failure.
+    base, candidate, lab, client, _created = assistant_lab(session)
+    run = evaluation(session, base, candidate, lab)
+    approved = base.approve_production(candidate.id, approval(run.id))
+    base.promote(candidate.id, CapabilityPromotionCreate(production_approval_id=approved.id))
+    service = FailingOpsService(session, base.settings, base.manifests, base.payload_store)
+    service.failure_code = code
+    client.integration_environment = "production"
+    session.commit()
+    with pytest.raises(ServingError) as error:
+        service.invoke_assistant(
+            AssistantInvokeRequest(messages=[{"role": "user", "content": "Wat nu?"}]), client
+        )
+    assert error.value.status_code == 503 and error.value.code == code
+
+
+@pytest.mark.parametrize("policy", ["keep_warm", "load_on_demand"])
+@pytest.mark.parametrize("used", [True, False])
+def test_an_idle_resident_model_is_unloaded_after_its_warm_ttl(
+    session: Session, policy: str, used: bool
+) -> None:
+    """A load_on_demand model must not keep its VRAM until Ollama's own keep_alive drops it."""
+    service, candidate, lab, _client, _created = assistant_lab(session)
+    run = evaluation(session, service, candidate, lab)
+    approved = service.approve_production(candidate.id, approval(run.id))
+    deployed = service.promote(
+        candidate.id, CapabilityPromotionCreate(production_approval_id=approved.id)
+    )
+    deployment = service.repo.deployment(deployed.id)
+    deployment.residency_policy = policy
+    deployment.keep_warm_seconds = 300
+    service.repo.node(deployment.compute_node_id).liveness_state = "online"
+    residency = service.repo.residency(deployment.id)
+    residency.state = "warm"
+    residency.worker_instance_id = "worker"
+    now = datetime.now(UTC)
+    residency.resident_since = now - timedelta(seconds=200)
+    residency.last_used_at = now - timedelta(seconds=100) if used else None
+    session.commit()
+
+    assert service.reconcile()["unloads_queued"] == 0
+
+    residency.resident_since = now - timedelta(seconds=400)
+    if used:
+        residency.last_used_at = now - timedelta(seconds=301)
+    session.commit()
+    assert service.reconcile()["unloads_queued"] == 1
+    operations = session.scalars(
+        select(ServingJob.operation).where(
+            ServingJob.capability_deployment_id == deployment.id, ServingJob.status == "queued"
+        )
+    ).all()
+    assert "unload" in operations
+
+
+def test_an_always_warm_or_busy_model_is_never_unloaded_for_idleness(session: Session) -> None:
+    service, candidate, lab, _client, _created = assistant_lab(session)
+    run = evaluation(session, service, candidate, lab)
+    approved = service.approve_production(candidate.id, approval(run.id))
+    deployed = service.promote(
+        candidate.id, CapabilityPromotionCreate(production_approval_id=approved.id)
+    )
+    deployment = service.repo.deployment(deployed.id)
+    deployment.keep_warm_seconds = 300
+    service.repo.node(deployment.compute_node_id).liveness_state = "online"
+    residency = service.repo.residency(deployment.id)
+    residency.state = "warm"
+    residency.last_used_at = datetime.now(UTC) - timedelta(hours=2)
+    deployment.residency_policy = "always_warm"
+    session.commit()
+    assert service.reconcile()["unloads_queued"] == 0
+    deployment.residency_policy = "load_on_demand"
+    residency.active_requests = 1
+    residency.state = "busy"
+    session.commit()
+    assert service.reconcile()["unloads_queued"] == 0

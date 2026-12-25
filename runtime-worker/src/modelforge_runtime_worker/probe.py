@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import socket
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -71,9 +72,12 @@ def gpu_sample() -> dict[str, Any]:
         # private namespace. The CUDA allocator is authoritative for model
         # memory owned by this worker; NVML remains the native-process fallback.
         process_used = 0
+        # Only a process that already runs a torch model has CUDA memory of its own to report;
+        # importing torch here loaded all of it into an Ollama-only worker every sample.
+        torch = sys.modules.get("torch")
         try:
-            import torch
-
+            if torch is None:
+                raise ImportError("torch is not loaded in this process")
             if torch.cuda.is_initialized():
                 process_used = int(torch.cuda.memory_reserved())
         except (ImportError, RuntimeError):

@@ -954,6 +954,53 @@ def test_runtime_failure_fails_gateway_and_releases_request_resources(session: S
     assert residency.state == "cold"
 
 
+@pytest.mark.parametrize("code", ["INVALID_INPUT", "INPUT_TOO_LONG"])
+def test_embedding_worker_input_failure_stays_a_503(session: Session, code: str) -> None:
+    # The 413/422 remap is for chat capabilities; ExampleRAG reads every embedding worker
+    # failure as 503.
+    base, candidate, _node = setup_m5(session)
+    approve_and_promote(base, candidate.id)
+
+    class InputFailureService(InlineWorkerServingService):
+        def _wait_job(self, job_id: uuid.UUID, deadline: float):
+            job = self.repo.job(job_id)
+            assert job is not None
+            if job.operation != "invoke":
+                return super()._wait_job(job_id, deadline)
+            node = self.repo.node(job.compute_node_id)
+            assert node is not None
+            lease = self.claim_next(node)
+            assert lease is not None and lease.job_id == job_id
+            self.fail_job(
+                job_id,
+                node,
+                AgentServingJobFailure(
+                    lease_token=lease.lease_token,
+                    worker_instance_id="input-failure-worker",
+                    failure_code=code,
+                    failure_message="synthetic worker input refusal",
+                ),
+            )
+            return ServingService._wait_job(self, job_id, deadline)
+
+    service = InputFailureService(session, base.settings, base.manifests, base.payload_store)
+    created = service.create_client(
+        ServiceClientCreate(name="input-failure-client", allowed_capabilities=["rag.embedding@1"])
+    )
+    app.dependency_overrides[get_settings] = lambda: service.settings
+    app.dependency_overrides[get_serving_service] = lambda: service
+    try:
+        response = TestClient(app).post(
+            "/api/v1/capabilities/rag.embedding@1/invoke",
+            headers={"Authorization": f"Bearer {created.credential}"},
+            json={"input": "one chunk"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == code
+
+
 def test_lab_experiment_has_opaque_route_own_space_and_no_production_cutover(
     session: Session,
 ) -> None:
@@ -1497,3 +1544,44 @@ def test_background_service_identity_cannot_escalate_scheduler_priority(
     assert created.workload_priority == "background"
     stored = service.repo.client(created.id)
     assert stored is not None and stored.workload_priority == "background"
+
+
+def test_an_idle_worker_report_reads_the_residencies_in_one_query(session: Session) -> None:
+    service, candidate, node = setup_m5(session)
+    _approval, deployment = approve_and_promote(service, candidate.id)
+    residency = service.repo.residency(deployment.id)
+    assert residency is not None and residency.state == "cold"
+    session.commit()
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+        statements.append(statement)
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for _ in range(3):
+            service.report_state(
+                node,
+                AgentServingStateReport(
+                    worker_instance_id="idle-worker",
+                    deployment_id=None,
+                    state="cold",
+                    load_count=0,
+                    health={"process": "healthy"},
+                    observed_at=datetime.now(UTC),
+                    generation=1,
+                ),
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    residency_reads = [s for s in statements if "FROM residency_allocations" in s
+                       or "JOIN residency_allocations" in s]
+    # One query per report, however many deployments the node has; a cold residency is not
+    # written.
+    assert len(residency_reads) == 3
+    # The former per-deployment loop first read every deployment of every node.
+    assert all("JOIN residency_allocations" in s for s in residency_reads)
+    assert not [s for s in statements if "FROM capability_deployments ORDER BY" in s]
+    assert not [s for s in statements if s.lstrip().upper().startswith("UPDATE")]
+    assert residency.state == "cold"

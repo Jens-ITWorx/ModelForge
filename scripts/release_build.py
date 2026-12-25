@@ -94,6 +94,7 @@ ARTIFACT_PATHS = (
     "backend/src",
     "scripts/assistant_qualification_eval.py",
     "scripts/bootstrap.py",
+    "scripts/chat_qualification_eval.py",
     "scripts/m16_chaos.py",
     "scripts/m16_invariants.py",
     "scripts/m16_soak.py",

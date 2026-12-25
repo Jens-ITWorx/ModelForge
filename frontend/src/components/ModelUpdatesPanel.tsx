@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bell, CheckCircle2, ChevronRight, RefreshCw, Settings2 } from "lucide-react";
 import { api, operatorCredentialReference, operatorSessionDeadline, operatorSessionVersion } from "../lib/api";
 import type { ModelRevision, ModelSummary, ModelUpdateMonitor, ModelUpdateNotice, ModelUpdateWatch } from "../types";
+import { formatDateTime } from "../lib/format";
+import { userErrorMessage } from "../lib/user-language";
 
-const date = (value: string | null) => value ? new Date(value).toLocaleString() : "Nog niet gecontroleerd";
+const date = (value: string | null) => value ? formatDateTime(value) : "Nog niet gecontroleerd";
 
 export function ModelUpdatesPanel({ models, onReviewCandidate }: { models: ModelSummary[]; onReviewCandidate?: (notice: ModelUpdateNotice) => void }) {
   const [watches, setWatches] = useState<ModelUpdateWatch[]>([]);
@@ -36,7 +38,19 @@ export function ModelUpdatesPanel({ models, onReviewCandidate }: { models: Model
   const current = () => alive.current && session.current === operatorSessionVersion();
   const canWrite = role === "operator" || role === "admin";
   const baseline = revisions.find((revision) => revision.id === baselineId && revision.model_id === modelId);
-  const modelName = (id: string) => models.find((model) => model.id === id)?.display_name ?? id;
+  // Names come from the loaded list; a model outside it is looked up once, never shown as a raw id.
+  const [extraNames, setExtraNames] = useState<Record<string, string | null>>({});
+  const modelName = (id: string) => models.find((model) => model.id === id)?.display_name ?? extraNames[id] ?? "Onbekend model";
+  useEffect(() => {
+    const missing = [...new Set([...notices.map((notice) => notice.model_id), ...watches.map((watch) => watch.model_id)])]
+      .filter((id) => !models.some((model) => model.id === id) && !(id in extraNames));
+    if (!missing.length) return;
+    let cancelled = false;
+    setExtraNames((previous) => ({ ...previous, ...Object.fromEntries(missing.map((id) => [id, null])) }));
+    void Promise.all(missing.map((id) => api.model(id).then((model) => [id, model.display_name] as const, () => [id, null] as const)))
+      .then((entries) => { if (!cancelled) setExtraNames((previous) => ({ ...previous, ...Object.fromEntries(entries) })); });
+    return () => { cancelled = true; };
+  }, [notices, watches, models, extraNames]);
 
   useEffect(() => {
     alive.current = true;
@@ -52,7 +66,7 @@ export function ModelUpdatesPanel({ models, onReviewCandidate }: { models: Model
         setWatchOffset(100); setNoticeOffset(100); setMonitor(nextMonitor);
       }
     }).catch((cause: unknown) => {
-      if (!cancelled && current()) setError(cause instanceof Error ? cause.message : "Updates konden niet geladen worden.");
+      if (!cancelled && current()) setError(userErrorMessage(cause, "Updates konden niet geladen worden."));
     }).finally(() => { if (!cancelled && current()) setLoading(false); });
     return () => { cancelled = true; alive.current = false; selection.current += 1; };
   }, []);
@@ -164,24 +178,23 @@ export function ModelUpdatesPanel({ models, onReviewCandidate }: { models: Model
   const enabledWatches = watches.filter((watch) => watch.enabled);
 
   return <section className="panel model-update-inbox simple-update-inbox" aria-labelledby="model-updates-title">
-    <div className="panel-header"><div><span className="eyebrow">MODELUPDATES</span><h2 id="model-updates-title">Updates voor je modellen</h2></div><button className="icon-action" disabled={loading || busy} onClick={() => void refreshInbox()} aria-label="Updates vernieuwen"><RefreshCw size={16} className={busy ? "spin" : ""} /></button></div>
-    <p>ModelForge kan controleren of er voor je gekozen modellen een andere upstream-versie beschikbaar is. Een gevonden versie wordt <strong>nooit automatisch gedownload of actief gemaakt</strong>.</p>
+    <div className="panel-header"><div><h2 id="model-updates-title" className="visually-hidden">Modelupdates</h2><p>ModelForge kan controleren of er voor je gekozen modellen een andere upstream-versie beschikbaar is. Een gevonden versie wordt <strong>nooit automatisch gedownload of actief gemaakt</strong>.</p></div><button className="icon-action" disabled={loading || busy} onClick={() => void refreshInbox()} aria-label="Updates vernieuwen"><RefreshCw size={16} className={busy ? "spin" : ""} /></button></div>
     <div className="update-inbox-summary">
       <div><Bell size={18} /><span><strong>{newNotices.length}</strong><small>nieuwe update{newNotices.length === 1 ? "" : "s"}</small></span></div>
       <div><CheckCircle2 size={18} /><span><strong>{enabledWatches.length}</strong><small>model{enabledWatches.length === 1 ? "" : "len"} gevolgd</small></span></div>
       <div><RefreshCw size={18} /><span><strong>{monitor?.enabled ? "Automatisch" : "Handmatig"}</strong><small>{monitor?.enabled ? `ongeveer elke ${Math.max(1, monitor.check_interval_seconds / 3600)} uur` : "controle wanneer jij dat vraagt"}</small></span></div>
     </div>
 
-    {loading ? <p role="status">Updates laden…</p> : null}
-    {error ? <p role="alert">{error}</p> : null}
+    {loading ? <div className="list-skeleton" role="status" aria-label="Updates laden">{[0, 1].map((item) => <span key={item} aria-hidden="true" />)}</div> : null}
+    {error ? <div className="error-banner" role="alert"><strong>Updates niet geladen</strong><span>{error}</span><button onClick={() => void refreshInbox()}>Opnieuw proberen</button></div> : null}
     {message ? <p className="simple-success" role="status">{message}</p> : null}
 
     <div className="simple-update-list">
-      {!loading && !newNotices.length ? <div className="simple-empty"><CheckCircle2 size={20} /><div><strong>Geen nieuwe modelupdates</strong><p>Er staat momenteel niets klaar om te bekijken.</p></div></div> : null}
+      {!loading && !error && !newNotices.length ? <div className="simple-empty"><CheckCircle2 size={20} /><div><strong>Geen nieuwe modelupdates</strong><p>Er staat momenteel niets klaar om te bekijken.</p></div></div> : null}
       {notices.map((notice) => <article key={notice.id} className={`simple-update-card ${notice.status === "new" ? "new" : "dismissed"}`} aria-label={`Modelupdate ${modelName(notice.model_id)}`}>
-        <div><span className="eyebrow">{notice.status === "new" ? "NIEUWE VERSIE GEVONDEN" : "AFGEHANDELD"}</span><h3>{modelName(notice.model_id)}</h3><p>Gevonden op {date(notice.discovered_at)}. Dit zegt alleen dat de bron gewijzigd is; kwaliteit en geschiktheid moeten nog getest worden.</p></div>
+        <div><span className="eyebrow">{notice.status === "new" ? "Nieuwe versie gevonden" : "Afgehandeld"}</span><h3>{modelName(notice.model_id)}</h3><p>Gevonden op {date(notice.discovered_at)}. Dit zegt alleen dat de bron gewijzigd is; kwaliteit en geschiktheid moeten nog getest worden.</p></div>
         <div className="onboarding-actions">{onReviewCandidate ? <button className="standalone-action" disabled={busy} onClick={() => { if (current()) onReviewCandidate(notice); }}>Update bekijken <ChevronRight size={14} /></button> : null}{notice.status === "new" ? <button className="secondary-action" disabled={!canWrite || busy} onClick={() => void run(async () => { await api.dismissModelUpdateNotice(notice.id); return "Update uit de inbox verwijderd. Het actieve model is ongewijzigd."; })}>Niet tonen</button> : null}</div>
-        <details className="technical-details"><summary>Technische versiegegevens</summary><dl className="simple-tech-grid"><div><dt>Huidige baseline</dt><dd><code>{notice.baseline_commit_sha}</code></dd></div><div><dt>Gevonden versie</dt><dd><code>{notice.candidate_commit_sha}</code></dd></div><div><dt>Revision record</dt><dd><code>{notice.candidate_revision_id}</code></dd></div></dl></details>
+        <details className="technical-details"><summary>Technische versiegegevens</summary><dl className="simple-tech-grid"><div><dt>Huidig vergelijkingspunt</dt><dd><code>{notice.baseline_commit_sha}</code></dd></div><div><dt>Gevonden versie</dt><dd><code>{notice.candidate_commit_sha}</code></dd></div><div><dt>Modelversierecord</dt><dd><code>{notice.candidate_revision_id}</code></dd></div></dl></details>
       </article>)}
       {moreNotices ? <button className="secondary-action" disabled={busy} onClick={() => void loadMore("notices")}>Meer updates laden</button> : null}
     </div>
@@ -206,7 +219,7 @@ export function ModelUpdatesPanel({ models, onReviewCandidate }: { models: Model
           <button disabled={!canWrite || busy || !watch.enabled} onClick={() => void run(async () => { const result = await api.checkModelUpdateWatch(watch.id); return result.last_error_code ? "Controle mislukt. Bekijk de fout en probeer later opnieuw." : "Updatecontrole voltooid."; })}>Nu controleren</button>
           <button disabled={!canWrite || busy} onClick={() => void editWatch(watch)}>Instellingen wijzigen</button>
           {editing?.id === watch.id ? <fieldset disabled={!canWrite || busy}><legend>Updatecontrole wijzigen</legend><p>De actieve modelroute wordt hiermee niet gewijzigd.</p><label>Reden voor wijziging<input value={trackingReason} onChange={(event) => setTrackingReason(event.target.value)} maxLength={500} required /></label><button disabled={!trackingReason.trim()} onClick={() => changeTracking(false)}>{editing.enabled ? "Controle pauzeren" : "Controle hervatten"}</button><label>Nieuw vergelijkingspunt<select value={trackingBaseline} disabled={trackingLoading} onChange={(event) => setTrackingBaseline(event.target.value)}><option value="">{trackingLoading ? "Versies laden…" : "Kies expliciet een exacte versie"}</option>{trackingRevisions.map((revision) => <option key={revision.id} value={revision.id}>{revision.upstream_revision} · {revision.resolved_commit_sha}</option>)}</select></label><button disabled={trackingLoading || !trackingReason.trim() || !trackingBaseline || trackingBaseline === editing.baseline_revision_id} onClick={() => changeTracking(true)}>Vergelijkingspunt aanpassen</button><button onClick={() => { editGeneration.current += 1; setEditing(null); }}>Annuleren</button></fieldset> : null}
-          <details className="technical-details"><summary>Technische watch-identiteit</summary><p>Upstream ref: <code>{watch.upstream_ref}</code> · watch-versie {watch.version}</p><p>Baseline: <code>{watch.baseline_commit_sha}</code></p></details>
+          <details className="technical-details"><summary>Technische identiteit van de controle</summary><p>Upstream-ref: <code>{watch.upstream_ref}</code> · controleversie {watch.version}</p><p>Vergelijkingspunt: <code>{watch.baseline_commit_sha}</code></p></details>
         </article>)}
         {moreWatches ? <button disabled={busy} onClick={() => void loadMore("watches")}>Meer gevolgde modellen laden</button> : null}
       </div>

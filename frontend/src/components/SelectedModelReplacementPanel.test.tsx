@@ -15,7 +15,7 @@ it("shows every impacted project, route generation, reindex boundary and actiona
   await screen.findByText("Documents");
   expect(screen.getByText("Search")).toBeInTheDocument();
   expect(screen.getByText("7")).toBeInTheDocument();
-  expect(screen.getByText(/verified reindex and consumer index\/profile cutover/)).toBeInTheDocument();
+  expect(screen.getByText(/gecontroleerde herindexering en een overschakeling van index\/profiel/)).toBeInTheDocument();
   expect(screen.getByText(/Complete a comparison for Search/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /promote|replace model|approve/i })).not.toBeInTheDocument();
 });
@@ -40,16 +40,16 @@ it("clears evidence on refresh and reports failures without stale claims", async
   render(<SelectedModelReplacementPanel comparisonId="comparison" onClose={vi.fn()} />);
   await screen.findByText("Documents");
   vi.mocked(api.selectedModelReplacementPreview).mockRejectedValueOnce(new Error("Route changed."));
-  fireEvent.click(screen.getByRole("button", { name: "Refresh replacement review" }));
+  fireEvent.click(screen.getByRole("button", { name: "Beoordeling vernieuwen" }));
   await screen.findByRole("alert");
   expect(screen.queryByText("Documents")).not.toBeInTheDocument();
 });
 it("rejects a mismatched response and never substitutes generation zero for unknown state", async () => {
   vi.mocked(api.selectedModelReplacementPreview).mockResolvedValueOnce({ ...preview, comparison_id: "wrong" });
   render(<SelectedModelReplacementPanel comparisonId="comparison" onClose={vi.fn()} />);
-  await screen.findByText(/belongs to a different comparison/);
+  await screen.findByText(/hoort bij een andere vergelijking/);
   vi.mocked(api.selectedModelReplacementPreview).mockResolvedValueOnce({ ...preview, route_generation: null, same_embedding_space: true });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh replacement review" }));
-  await screen.findByText(/Unavailable — refresh after resolving route blockers/);
-  expect(screen.getByText(/same immutable embedding space/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Beoordeling vernieuwen" }));
+  await screen.findByText(/Niet beschikbaar — vernieuw nadat de routeblokkades zijn opgelost/);
+  expect(screen.getByText(/dezelfde onveranderlijke embeddingruimte/)).toBeInTheDocument();
 });

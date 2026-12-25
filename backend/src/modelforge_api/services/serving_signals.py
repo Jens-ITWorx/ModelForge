@@ -41,6 +41,8 @@ SERVING_JOB_QUEUED = ServingSignal()
 # A job reached a terminal state: a gateway request waiting on it should re-check.
 SERVING_JOB_FINISHED = ServingSignal()
 
-# Fallback poll intervals for changes made by another process (or a lease that expired).
-CLAIM_FALLBACK_SECONDS = 0.2
+# Fallback poll intervals for changes made by another process (or a lease that expired). Jobs are
+# queued in this API process, whose signal wakes a claim at once; the fallback only bounds the
+# delay for an expired lease or another process, so it can be slow and cheap while idle.
+CLAIM_FALLBACK_SECONDS = 1.0
 RESULT_FALLBACK_SECONDS = 0.1

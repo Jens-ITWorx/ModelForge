@@ -11,12 +11,13 @@ import {
 import type { ModelChangeCase, ProjectRequirementView, ProjectWorkspaceView } from "../model-management-types";
 import type { RouteKey } from "../navigation";
 import { SelectedModelComparisonsPanel } from "./SelectedModelComparisonsPanel";
+import { formatDecimal, formatDateTime } from "../lib/format";
 
 type Role = "viewer" | "operator" | "admin";
 type Navigate = (route: RouteKey, path?: string) => void;
 
 const closed = new Set(["checked", "rolled_back", "rejected"]);
-const formatBytes = (value: number | null) => value == null ? "Nog niet berekend" : value < 1024 ** 3 ? `${(value / 1024 ** 2).toFixed(0)} MiB` : `${(value / 1024 ** 3).toFixed(2)} GiB`;
+const formatBytes = (value: number | null) => value == null ? "Nog niet berekend" : value < 1024 ** 3 ? `${formatDecimal(value / 1024 ** 2, 0)} MiB` : `${formatDecimal(value / 1024 ** 3, 2)} GiB`;
 const humanError = (value: unknown) => value instanceof Error ? value.message : "Deze stap kon niet worden uitgevoerd.";
 
 function Progress({ change }: { change: ModelChangeCase }) {
@@ -39,7 +40,7 @@ function Identity({ title, identity, current = false }: { title: string; identit
 function Impact({ change }: { change: ModelChangeCase }) {
   const impact = change.impact;
   return <section className="change-impact" aria-label="Impact van de modelwissel">
-    <div className="simple-section-heading"><div><span className="eyebrow">VOOR JE WISSELT</span><h3>Wat wordt geraakt?</h3></div></div>
+    <div className="simple-section-heading"><div><span className="eyebrow">Voor je wisselt</span><h3>Wat wordt geraakt?</h3></div></div>
     <div className="impact-grid">
       <div><strong>{impact.affected_project_count}</strong><span>{impact.affected_project_count === 1 ? "getroffen project" : "getroffen projecten"}</span></div>
       <div><strong>{impact.migration_required ? "Ja" : "Nee"}</strong><span>herindexering / migratie</span></div>
@@ -153,7 +154,7 @@ export function ModelChangeCasePanel({
 
   return <section className="model-change-case" aria-label={`Modelwijziging voor ${taskName}`}>
     <header className="change-case-header">
-      <div><span className="eyebrow">MODELWIJZIGING</span><h3>{taskName}</h3><p>Alles voor deze wissel blijft gekoppeld aan {project.name}; een kandidaat kan geen ander project ongemerkt wijzigen.</p></div>
+      <div><span className="eyebrow">Modelwijziging</span><h3>{taskName}</h3><p>Alles voor deze wissel blijft gekoppeld aan {project.name}; een kandidaat kan geen ander project ongemerkt wijzigen.</p></div>
       <span className={`status-pill change-${change.status}`}>{closed.has(change.status) ? <CheckCircle2 size={14} /> : <Sparkles size={14} />}{modelChangeStatusLabel(change.status)}</span>
     </header>
     <Progress change={change} />
@@ -182,13 +183,13 @@ export function ModelChangeCasePanel({
     <details className="technical-details"><summary>Technische details</summary>
       <div className="technical-id-grid">
         <span>Wijzigingsdossier <code>{change.id}</code></span>
-        <span>Projectbinding <code>{change.project_binding_id}</code></span>
-        <span>Huidige deployment <code>{change.current.deployment_id}</code></span>
-        {change.candidate?.deployment_id ? <span>Kandidaatdeployment <code>{change.candidate.deployment_id}</code></span> : null}
+        <span>Projectkoppeling <code>{change.project_binding_id}</code></span>
+        <span>Huidige uitrol <code>{change.current.deployment_id}</code></span>
+        {change.candidate?.deployment_id ? <span>Kandidaatuitrol <code>{change.candidate.deployment_id}</code></span> : null}
         {change.selected_comparison_id ? <span>Vergelijking <code>{change.selected_comparison_id}</code></span> : null}
         <button className="copy-technical" onClick={() => void navigator.clipboard.writeText(change.id)}><Copy size={13} />Dossier-ID kopiëren</button>
       </div>
-      <p>Laatst gewijzigd door {change.updated_by} · {new Date(change.updated_at).toLocaleString()}.</p>
+      <p>Laatst gewijzigd door {change.updated_by} · {formatDateTime(change.updated_at)}.</p>
     </details>
   </section>;
 }

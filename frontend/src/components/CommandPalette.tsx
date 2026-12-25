@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, Command, Cpu, DatabaseBackup, FolderKanban, Search, ServerCog, Siren, Sparkles, Wrench, X } from "lucide-react";
+import { ArrowRight, Cpu, DatabaseBackup, FolderKanban, Search, ServerCog, Siren, Sparkles, Wrench, X } from "lucide-react";
 
 import { api, operatorCredentialReference } from "../lib/api";
 import { capabilityLabel, modelChangeStatusLabel } from "../lib/user-language";
@@ -7,8 +7,8 @@ import type { ModelChangeCase, ProjectWorkspaceView } from "../model-management-
 import type { NavItem, RouteKey } from "../navigation";
 import type { BackupSet, CapabilityDeployment, MigrationPlan, ModelSummary, NodeState, OperationalAlert } from "../types";
 
-type ResultGroup = "Schermen" | "Geavanceerd" | "Projecten" | "Modellen" | "Modelwijzigingen" | "Nodes" | "Deployments" | "Back-ups" | "Migraties" | "Waarschuwingen";
-type SearchErrorSource = "projecten" | "modelwijzigingen" | "back-ups" | "waarschuwingen" | "migration plans";
+type ResultGroup = "Schermen" | "Geavanceerd" | "Projecten" | "Modellen" | "Modelwijzigingen" | "Rekennodes" | "Uitrols" | "Back-ups" | "Migraties" | "Waarschuwingen";
+type SearchErrorSource = "projecten" | "modelwijzigingen" | "back-ups" | "waarschuwingen" | "migratieplannen";
 type PaletteResult = { id: string; group: ResultGroup; label: string; description: string; route: RouteKey; deepLink?: string; icon: NavItem["icon"] };
 
 function navigationResult(item: NavItem): PaletteResult {
@@ -59,7 +59,7 @@ export function CommandPalette({ open, navigation, models, nodes, deployments, c
         if (alertResult.status === "fulfilled") setAlerts(alertResult.value);
         else errors.push("waarschuwingen");
         if (migrationPlanResult.status === "fulfilled") setMigrationPlans(migrationPlanResult.value);
-        else errors.push("migration plans");
+        else errors.push("migratieplannen");
       }
       setSearchErrors(errors);
     });
@@ -95,12 +95,12 @@ export function CommandPalette({ open, navigation, models, nodes, deployments, c
       node.os_name ?? "", node.architecture ?? "", node.environment ?? "", node.role ?? "",
       ...Object.entries(node.labels).flatMap(([key, value]) => [key, String(value)]),
       ...node.accelerators.flatMap((accelerator) => [accelerator.name, accelerator.vendor, accelerator.id]),
-    ], needle)).slice(0, 6).map((node): PaletteResult => ({ id: `node-${node.id}`, group: "Nodes", label: node.display_name, description: `${node.hostname} · ${node.liveness} · ${node.status}`, route: "nodes", deepLink: `#/nodes/${encodeURIComponent(node.id)}`, icon: Cpu }));
+    ], needle)).slice(0, 6).map((node): PaletteResult => ({ id: `node-${node.id}`, group: "Rekennodes", label: node.display_name, description: `${node.hostname} · ${node.liveness} · ${node.status}`, route: "nodes", deepLink: `#/nodes/${encodeURIComponent(node.id)}`, icon: Cpu }));
     const deploymentResults = deployments.filter((deployment) => includesSearch([
       deployment.id, deployment.capability, deployment.deployment_candidate_id, deployment.artifact_set_id,
       deployment.runtime_profile_id, deployment.compute_node_id, deployment.accelerator_id, deployment.channel,
       deployment.status, deployment.health_status, deployment.production ? "production" : "lab",
-    ], needle)).slice(0, 6).map((deployment): PaletteResult => ({ id: `deployment-${deployment.id}`, group: "Deployments", label: deployment.capability, description: `${deployment.status} · ${deployment.health_status} · node ${deployment.compute_node_id}`, route: "capabilities", deepLink: `#/advanced/capabilities?deployment=${encodeURIComponent(deployment.id)}`, icon: ServerCog }));
+    ], needle)).slice(0, 6).map((deployment): PaletteResult => ({ id: `deployment-${deployment.id}`, group: "Uitrols", label: deployment.capability, description: `${deployment.status} · ${deployment.health_status} · rekennode ${deployment.compute_node_id}`, route: "capabilities", deepLink: `#/advanced/capabilities?deployment=${encodeURIComponent(deployment.id)}`, icon: ServerCog }));
     const backupResults = backups.filter((backup) => includesSearch([
       backup.id, backup.backup_id, backup.state, backup.policy_key, backup.modelforge_version,
       backup.milestone ?? "", backup.reason, backup.failure_code ?? "", backup.failure_reason ?? "",
@@ -125,7 +125,7 @@ export function CommandPalette({ open, navigation, models, nodes, deployments, c
       route: "projects", deepLink: `#/changes/${encodeURIComponent(change.id)}`, icon: ServerCog,
     }));
     const migrationPlanResults = matchingMigrationPlans.slice(0, 6).map((plan): PaletteResult => ({
-      id: `migration-plan-${plan.id}`, group: "Migraties", label: `Migration plan · ${plan.state}`,
+      id: `migration-plan-${plan.id}`, group: "Migraties", label: `Migratieplan · ${plan.state}`,
       description: `${plan.migration_class} · ${plan.environment} · ${plan.source_data_target} → ${plan.target_shadow_target} · ${plan.id}`,
       route: "migrations", deepLink: `#/advanced/migrations?migration=${encodeURIComponent(plan.id)}`, icon: ServerCog,
     }));
@@ -138,16 +138,16 @@ export function CommandPalette({ open, navigation, models, nodes, deployments, c
     }));
     return [...routes, ...projectResults, ...modelResults, ...changeResults, ...nodeResults, ...deploymentResults, ...backupResults, ...migrationResults, ...migrationPlanResults, ...alertResults];
   }, [alerts, backups, changes, deployments, migrationPlans, models, navigation, nodes, projects, query]);
-  const groups = useMemo(() => (["Schermen", "Geavanceerd", "Projecten", "Modellen", "Modelwijzigingen", "Nodes", "Deployments", "Back-ups", "Migraties", "Waarschuwingen"] as ResultGroup[]).map((group) => ({ group, items: results.filter((item) => item.group === group) })).filter((entry) => entry.items.length), [results]);
+  const groups = useMemo(() => (["Schermen", "Geavanceerd", "Projecten", "Modellen", "Modelwijzigingen", "Rekennodes", "Uitrols", "Back-ups", "Migraties", "Waarschuwingen"] as ResultGroup[]).map((group) => ({ group, items: results.filter((item) => item.group === group) })).filter((entry) => entry.items.length), [results]);
   useEffect(() => { setActiveIndex(0); }, [query]);
   if (!open) return null;
   const select = (item: PaletteResult) => { onNavigate(item.route, item.deepLink); onClose(); };
   return <div className="command-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="command-dialog product-command-dialog" role="dialog" aria-modal="true" aria-label="Zoeken in ModelForge" ref={dialogRef}>
-      <div className="command-input-row"><Search size={18} aria-hidden="true" /><input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); setActiveIndex((value) => Math.min(value + 1, results.length - 1)); } if (event.key === "ArrowUp") { event.preventDefault(); setActiveIndex((value) => Math.max(value - 1, 0)); } if (event.key === "Home") { event.preventDefault(); setActiveIndex(0); } if (event.key === "End") { event.preventDefault(); setActiveIndex(Math.max(0, results.length - 1)); } if (event.key === "Enter" && results[activeIndex]) select(results[activeIndex]); }} placeholder="Zoek project, model, node, deployment, back-up, alert of functie…" aria-label="Zoeken in ModelForge" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listboxId} aria-activedescendant={results[activeIndex] ? `${listboxId}-${results[activeIndex].id}` : undefined} /><button onClick={onClose} aria-label="Zoeken sluiten"><X size={16} /></button></div>
+      <div className="command-input-row"><Search size={18} aria-hidden="true" /><input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); setActiveIndex((value) => Math.min(value + 1, results.length - 1)); } if (event.key === "ArrowUp") { event.preventDefault(); setActiveIndex((value) => Math.max(value - 1, 0)); } if (event.key === "Home") { event.preventDefault(); setActiveIndex(0); } if (event.key === "End") { event.preventDefault(); setActiveIndex(Math.max(0, results.length - 1)); } if (event.key === "Enter" && results[activeIndex]) select(results[activeIndex]); }} placeholder="Zoek project, model, rekennode, uitrol, back-up, waarschuwing of functie…" aria-label="Zoeken in ModelForge" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listboxId} aria-activedescendant={results[activeIndex] ? `${listboxId}-${results[activeIndex].id}` : undefined} /><button onClick={onClose} aria-label="Zoeken sluiten"><X size={16} /></button></div>
       <div id={listboxId} className="command-results" role="listbox" aria-label="Zoekresultaten">{groups.map(({ group, items }) => <section className="command-result-group" key={group} aria-label={group}><h3>{group}</h3>{items.map((item) => { const index = results.indexOf(item); const Icon = item.icon; return <button id={`${listboxId}-${item.id}`} key={item.id} role="option" aria-selected={activeIndex === index} onMouseEnter={() => setActiveIndex(index)} onClick={() => select(item)}><span className="command-result-icon"><Icon size={17} /></span><span><strong>{item.label}</strong><small>{item.description}</small></span><ArrowRight size={15} aria-hidden="true" /></button>; })}</section>)}</div>
       {!groups.length ? <div className="command-empty" role="status" aria-live="polite" aria-atomic="true">Geen resultaat voor “{query}”.</div> : null}
-      <div className="command-hint"><span><Command size={13} /> K om te openen</span><span role={searchErrors.length ? "status" : undefined}>{searchErrors.length ? `Zoeken in ${searchErrors.join(", ")} is tijdelijk niet beschikbaar · Enter om te kiezen · Esc om te sluiten` : "Enter om te kiezen · Esc om te sluiten"}</span></div>
+      <div className="command-hint"><span>Ctrl K om te openen</span><span role={searchErrors.length ? "status" : undefined}>{searchErrors.length ? `Zoeken in ${searchErrors.join(", ")} is tijdelijk niet beschikbaar · Enter om te kiezen · Esc om te sluiten` : "Enter om te kiezen · Esc om te sluiten"}</span></div>
     </div>
   </div>;
 }

@@ -38,26 +38,26 @@ describe("shared Ollama estate panel", () => {
     })]);
     render(<SharedOllamaPanel />);
 
-    const table = await screen.findByRole("table", { name: "Shared Ollama models on GPU Node" });
+    const table = await screen.findByRole("table", { name: "Gedeelde Ollama-modellen op GPU Node" });
     const row = (name: string) => within(table).getByRole("row", { name: new RegExp(name.replace(/[.:]/g, "\\$&")) });
 
-    expect(within(row("qwen3.5:9b")).getByText("in use")).toBeInTheDocument();
+    expect(within(row("qwen3.5:9b")).getByText("in gebruik")).toBeInTheDocument();
     expect(within(row("qwen3.5:9b")).getByText("geointel, example-ops")).toBeInTheDocument();
-    expect(within(row("qwen3.5:9b")).getByText("6.0 GiB")).toBeInTheDocument();
-    expect(within(row("qwen3.5:9b")).getByText("loaded")).toBeInTheDocument();
-    expect(within(row("gpt-oss:20b")).getByText("no declared consumer")).toBeInTheDocument();
-    expect(within(row("nomic-embed-text:v1.5")).getByText("declared but not stored")).toBeInTheDocument();
-    expect(within(row("modelforge-2a654d98:approved")).getByText("served by ModelForge")).toBeInTheDocument();
-    expect(screen.getByText(/19\.0 GiB stored/)).toBeInTheDocument();
-    expect(screen.getByText(/1 without a declared consumer \(13\.0 GiB\)/)).toBeInTheDocument();
-    expect(screen.getByText(/1 declared but not stored/)).toBeInTheDocument();
+    expect(within(row("qwen3.5:9b")).getByText("6,0 GiB")).toBeInTheDocument();
+    expect(within(row("qwen3.5:9b")).getByText("geladen")).toBeInTheDocument();
+    expect(within(row("gpt-oss:20b")).getByText("geen gebruiker gemeld")).toBeInTheDocument();
+    expect(within(row("nomic-embed-text:v1.5")).getByText("gemeld, niet opgeslagen")).toBeInTheDocument();
+    expect(within(row("modelforge-2a654d98:approved")).getByText("via ModelForge")).toBeInTheDocument();
+    expect(screen.getByText(/19,0 GiB opgeslagen/)).toBeInTheDocument();
+    expect(screen.getByText(/1 zonder gemelde gebruiker \(13,0 GiB\)/)).toBeInTheDocument();
+    expect(screen.getByText(/1 gemeld, niet opgeslagen/)).toBeInTheDocument();
   });
 
   it("says so when the worker has not reported, rather than showing an empty estate", async () => {
     mockEstate([node({ observed_at: null, received_at: null, reachable: null })]);
     render(<SharedOllamaPanel />);
 
-    expect(await screen.findByText(/No report from the runtime worker on GPU Node in the last 5 minutes/)).toBeInTheDocument();
+    expect(await screen.findByText(/Geen melding van de runtime-worker op GPU Node in de laatste 5 minuten/)).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
@@ -65,7 +65,7 @@ describe("shared Ollama estate panel", () => {
     mockEstate([node({ reachable: false })]);
     render(<SharedOllamaPanel />);
 
-    expect(await screen.findByText(/The runtime worker on GPU Node could not reach Ollama/)).toBeInTheDocument();
+    expect(await screen.findByText(/De runtime-worker op GPU Node kon Ollama/)).toBeInTheDocument();
   });
 
   it("reports a failed load without inferring state", async () => {

@@ -40,7 +40,7 @@ describe("SafetyDialog keyboard accessibility", () => {
     const close = screen.getByRole("button", { name: "Cancel deletion" });
     await waitFor(() => expect(close).toHaveFocus());
 
-    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const cancel = screen.getByRole("button", { name: "Annuleren" });
     fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
     expect(cancel).toHaveFocus();
 

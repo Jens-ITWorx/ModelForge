@@ -38,6 +38,7 @@ from modelforge_api.api.routes.registry import get_registry_service
 from modelforge_api.api.routes.runtime import get_runtime_service
 from modelforge_api.api.routes.serving import (
     authenticate_assistant_client,
+    authenticate_chat_client,
     authenticate_check_client,
     authenticate_document_ocr_client,
     authenticate_rag_embedding_client,
@@ -369,6 +370,7 @@ TARGET_MUTATION_POLICIES = {
 
 DEPENDENCY_POLICIES = {
     authenticate_assistant_client: "capability_client",
+    authenticate_chat_client: "capability_client",
     authenticate_check_client: "capability_client",
     require_viewer: "viewer",
     require_operator: "operator",
@@ -385,6 +387,7 @@ DEPENDENCY_POLICIES = {
 
 CAPABILITY_AUTHENTICATORS = {
     authenticate_assistant_client,
+    authenticate_chat_client,
     authenticate_check_client,
     authenticate_rag_embedding_client,
     authenticate_rag_reranking_client,
@@ -431,6 +434,8 @@ EXPECTED_CAPABILITY_AUTHENTICATORS = {
         "/api/v1/capability-experiments/{route_key}/invoke",
     ): authenticate_rag_embedding_client,
     ("POST", "/v1/embeddings"): authenticate_rag_embedding_client,
+    ("POST", "/v1/chat/completions"): authenticate_chat_client,
+    ("GET", "/v1/models"): authenticate_chat_client,
     ("POST", "/api/v1/capabilities/creative.resource@1/allocations"): creative_client,
     ("GET", "/api/v1/capabilities/creative.resource@1/allocations/{allocation_id}"): creative_client,
     ("POST", "/api/v1/capabilities/creative.resource@1/allocations/{allocation_id}/heartbeat"): creative_client,
@@ -530,12 +535,13 @@ def test_only_contractual_routes_bypass_the_control_plane_boundary() -> None:
         ("GET", "/api/v1/agent/serving-jobs/next"),
         ("POST", "/api/v1/agent/serving-jobs/{job_id}/complete"),
         ("POST", "/api/v1/agent/serving-jobs/{job_id}/fail"),
+        ("POST", "/api/v1/agent/serving-jobs/{job_id}/chunks"),
         ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancellation"),
         ("POST", "/api/v1/agent/serving-jobs/{job_id}/cancelled"),
         ("POST", "/api/v1/agent/serving-state"),
         ("GET", "/api/v1/agent/external-creative/demand"),
     }
-    for action in ("cancellation", "cancelled"):
+    for action in ("chunks", "cancellation", "cancelled"):
         assert access_boundary_for_request(
             "POST", f"/api/v1/agent/serving-jobs/00000000-0000-0000-0000-000000000001/{action}"
         ) is AccessBoundary.NODE

@@ -23,39 +23,39 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("M12 lifecycle operator workspace", () => {
   it("shows exact deferred-validation evidence and a human blocker", async () => {
     mockLifecycle(); render(<LifecycleWorkspace />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load lifecycle" }));
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Levenscyclus laden" }));
     expect(await screen.findByText("examplevision-vision")).toBeInTheDocument();
     expect(screen.getByText("REQUIRED_EXTERNAL_VALIDATION_NOT_SATISFIED")).toBeInTheDocument();
-    expect(screen.getByText(/external production validation is deferred/i)).toBeInTheDocument();
+    expect(screen.getByText(/externe validatie in productie is uitgesteld/i)).toBeInTheDocument();
     expect(screen.getByText("DEFERRED_EXTERNAL_VALIDATION")).toBeInTheDocument();
   });
 
   it("renders canary thresholds, rollback controls, retention and dependency blockers", async () => {
     mockLifecycle(); render(<LifecycleWorkspace />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load lifecycle" }));
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Levenscyclus laden" }));
     await screen.findByText("examplevision-vision");
     fireEvent.click(screen.getByRole("tab", { name: "Canaries" }));
     expect(screen.getByText("2 / 3")).toBeInTheDocument(); expect(screen.getByText("92 ms")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Rollbacks" }));
-    expect(screen.getByRole("button", { name: "Review rollback" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Retention" }));
-    expect(screen.getByText("30 days")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Cleanup" }));
-    expect(screen.getByText("Cannot delete: CAPABILITY_DEPLOYMENT")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Review explicit execution" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rollback nakijken" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Bewaring" }));
+    expect(screen.getByText("30 dagen")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Opruiming" }));
+    expect(screen.getByText("Kan niet verwijderen: CAPABILITY_DEPLOYMENT")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expliciete uitvoering nakijken" })).not.toBeInTheDocument();
   });
   it.each(["RUNNING", "READY_FOR_PROMOTION_REVIEW"])("keeps %s observations read-only and explains pending evidence", async (status) => {
     mockLifecycle(null, status); render(<LifecycleWorkspace />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load lifecycle" }));
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Levenscyclus laden" }));
     await screen.findByText("examplevision-vision");
     fireEvent.click(screen.getByRole("tab", { name: "Canaries" }));
-    expect(screen.getByText("unknown")).toBeInTheDocument();
+    expect(screen.getByText("onbekend")).toBeInTheDocument();
     expect(screen.queryByText("0 ms")).not.toBeInTheDocument();
-    expect(screen.getByText(/manual or rehearsal observations do not qualify production promotion/i)).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Authoritative gateway evidence collection is pending");
+    expect(screen.getByText(/handmatige waarnemingen of waarnemingen uit een oefenrun komen niet in aanmerking voor promotie naar productie/i)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Het verzamelen van gezaghebbend gateway-bewijs is nog bezig");
     expect(screen.queryByRole("button", { name: "Record healthy request" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Inject LAB health failure" })).not.toBeInTheDocument();
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/canary"))).toBe(false);

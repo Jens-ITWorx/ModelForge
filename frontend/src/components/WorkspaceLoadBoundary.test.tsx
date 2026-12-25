@@ -10,7 +10,7 @@ describe("workspace loading boundary", () => {
     let resolve!: (value: { default: () => React.JSX.Element }) => void;
     const Workspace = lazy(() => new Promise<{ default: () => React.JSX.Element }>((done) => { resolve = done; }));
     render(<WorkspaceLoadBoundary workspaceName="Recovery"><Workspace /></WorkspaceLoadBoundary>);
-    expect(screen.getByRole("status")).toHaveTextContent("Loading Recovery…");
+    expect(screen.getByRole("status")).toHaveTextContent("Recovery laden…");
     expect(screen.getByRole("status")).toHaveAttribute("aria-atomic", "true");
     await act(async () => resolve({ default: () => <h2>Recovery ready</h2> }));
     expect(screen.getByRole("heading", { name: "Recovery ready" })).toBeInTheDocument();
@@ -29,8 +29,8 @@ describe("workspace loading boundary", () => {
         </WorkspaceLoadBoundary></>;
     }
     render(<Shell />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Recovery is unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "Reload console" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Recovery is niet beschikbaar");
+    fireEvent.click(screen.getByRole("button", { name: "Console opnieuw laden" }));
     expect(reload).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Open Projects" }));
     expect(screen.getByRole("heading", { name: "Projects ready" })).toBeInTheDocument();

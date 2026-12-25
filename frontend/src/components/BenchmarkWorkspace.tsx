@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Ban, FlaskConical, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, ApiError, operatorCredentialReference, operatorSessionVersion } from "../lib/api";
 import type { OperatorIdentity } from "../lib/api";
+import { formatDecimal, formatDateTime } from "../lib/format";
 import type {
   BenchmarkMetrics, BenchmarkRunCreate, BenchmarkRunResponse, BenchmarkSuite, CapabilityDeployment,
   CapabilityExperiment, DeploymentCandidate, ExecutionApproval, HardwareState, LabTarget, RuntimeProbe,
@@ -24,9 +25,9 @@ const activeStatuses = new Set(["accepted", "running", "cancel_requested"]);
 const emptyHardware: HardwareState = { overview: { status: "unknown", inventory_state: "unknown", node_count: 0, accelerator_count: 0 }, nodes: [] };
 const emptyEvidence: Evidence = { suites: [], runs: [], candidates: [], profiles: [], approvals: [], probes: [], hardware: emptyHardware, deployments: [], routes: [] };
 const knownTargetKeys: ReadonlyArray<[keyof LabTarget, string]> = [
-  ["deployment_candidate_id", "Candidate"], ["artifact_set_id", "Artifact set"],
-  ["runtime_profile_id", "Runtime profile"], ["compute_node_id", "Compute node"],
-  ["execution_approval_id", "LAB execution approval"],
+  ["deployment_candidate_id", "Kandidaat"], ["artifact_set_id", "Artifactset"],
+  ["runtime_profile_id", "Runtimeprofiel"], ["compute_node_id", "Rekennode"],
+  ["execution_approval_id", "LAB-uitvoeringsgoedkeuring"],
 ];
 
 const usableApproval = (approval: ExecutionApproval, now = Date.now()) => approval.scope === "lab_execution"
@@ -81,7 +82,7 @@ function exactCandidateOptions(evidence: Evidence): CandidateOption[] {
 
 function messageFor(cause: unknown): string {
   if (cause instanceof Error && cause.message) return cause.message;
-  return "The benchmark service could not be reached. Refresh the data and retry.";
+  return "De benchmarkservice is niet bereikbaar. Vernieuw de gegevens en probeer opnieuw.";
 }
 
 function newIdempotencyKey(): string {
@@ -93,14 +94,20 @@ function newIdempotencyKey(): string {
 }
 
 function finite(value: number | null | undefined): value is number { return typeof value === "number" && Number.isFinite(value); }
-function milliseconds(value: number | null | undefined): string { return finite(value) ? `${value.toFixed(1)} ms` : "UNKNOWN"; }
-function bytes(value: number | null | undefined): string { return finite(value) ? `${(value / 1024 ** 3).toFixed(2)} GiB` : "UNKNOWN"; }
-function percentage(value: number | null | undefined): string { return finite(value) ? `${(value * 100).toFixed(1)}%` : "UNKNOWN"; }
+function milliseconds(value: number | null | undefined): string { return finite(value) ? `${formatDecimal(value, 1)} ms` : "Onbekend"; }
+function bytes(value: number | null | undefined): string { return finite(value) ? `${formatDecimal(value / 1024 ** 3, 2)} GiB` : "Onbekend"; }
+function percentage(value: number | null | undefined): string { return finite(value) ? `${formatDecimal(value * 100, 1)}%` : "Onbekend"; }
 function dateTime(value: string | null | undefined): string {
-  if (!value || !Number.isFinite(Date.parse(value))) return "Not recorded";
-  return new Date(value).toLocaleString();
+  if (!value || !Number.isFinite(Date.parse(value))) return "Niet geregistreerd";
+  return formatDateTime(value);
 }
 function statusClass(value: string): string { return value.toLowerCase().replaceAll("_", "-"); }
+const statusWords: Record<string, string> = {
+  accepted: "aanvaard", running: "bezig", cancel_requested: "annulering aangevraagd", completed: "voltooid",
+  failed: "mislukt", cancelled: "geannuleerd", interrupted: "onderbroken",
+};
+function statusWord(value: string): string { return statusWords[value] ?? value.replaceAll("_", " "); }
+function measuredWord(value: string): string { return value === "MEASURED" ? "Gemeten" : value === "UNKNOWN" ? "Onbekend" : value; }
 
 export function BenchmarkWorkspace({ role = "viewer", active = true }: { role?: OperatorIdentity["role"]; active?: boolean }) {
   const [evidence, setEvidence] = useState<Evidence>(emptyEvidence);
@@ -266,7 +273,7 @@ export function BenchmarkWorkspace({ role = "viewer", active = true }: { role?: 
         deployment_id: deploymentOption.deployment.id, experiment_route_id: selectedRoute.id,
       };
       try { pending = { body, idempotencyKey: newIdempotencyKey() }; }
-      catch { setStartError("A secure idempotency key could not be created. Reload the page and retry."); return; }
+      catch { setStartError("Er kon geen veilige idempotentiesleutel gemaakt worden. Laad de pagina opnieuw en probeer opnieuw."); return; }
     }
     startLock.current = true; setStarting(true); setStartError(null); setStartNotice(null); setPendingStart(pending);
     const session = operatorSessionVersion();
@@ -274,7 +281,7 @@ export function BenchmarkWorkspace({ role = "viewer", active = true }: { role?: 
       const run = await api.startBenchmarkRun(pending.body, pending.idempotencyKey);
       if (!current() || session !== operatorSessionVersion()) return;
       setPendingStart(null); updateRuns(run);
-      setStartNotice(`Benchmark ${run.id} accepted. Results update while the four invocations run.`);
+      setStartNotice(`Benchmark ${run.id} aanvaard. De resultaten worden bijgewerkt terwijl de vier aanroepen lopen.`);
     } catch (cause) {
       if (!current() || session !== operatorSessionVersion()) return;
       if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) setPendingStart(null);
@@ -295,83 +302,83 @@ export function BenchmarkWorkspace({ role = "viewer", active = true }: { role?: 
   return <div className="benchmark-workspace">
     <section className="benchmark-boundary panel" aria-labelledby="benchmark-boundary-title">
       <div className="benchmark-boundary-icon"><FlaskConical size={19} aria-hidden="true" /></div>
-      <div><span className="eyebrow">ISOLATED LAB · RAG.EMBEDDING@1</span><h2 id="benchmark-boundary-title">Operator performance benchmark</h2>
-        <p>This starts a persisted four-invocation run against the selected LAB candidate. It does not use a project corpus, change a production route, promote a candidate, or perform a cutover.</p>
-        <span className="benchmark-boundary-note"><ShieldCheck size={14} aria-hidden="true" /> Production traffic stays on its current route. Nothing switches automatically when the run finishes.</span>
+      <div><span className="eyebrow">Geïsoleerde LAB · rag.embedding@1</span><h2 id="benchmark-boundary-title">Prestatiebenchmark door operator</h2>
+        <p>Dit start een bewaarde run van vier aanroepen op de gekozen LAB-kandidaat. Er wordt geen projectcorpus gebruikt, geen productieroute gewijzigd, geen kandidaat gepromoveerd en geen cutover uitgevoerd.</p>
+        <span className="benchmark-boundary-note"><ShieldCheck size={14} aria-hidden="true" /> Productieverkeer blijft op zijn huidige route. Er schakelt niets automatisch om wanneer de run klaar is.</span>
       </div>
     </section>
 
-    {!canOperate ? <p className="benchmark-readonly" role="status">An operator or administrator session is required to read LAB benchmark history or start and cancel runs.</p> : null}
-    {refreshError ? <div className="error-banner" role="alert"><strong>Benchmark data could not be refreshed</strong><span>{refreshError}</span><button type="button" onClick={() => void load()}>Retry data load</button></div> : null}
-    {loading ? <div className="state-card" role="status"><span className="state-spinner" />Loading benchmark suite, exact LAB bindings and actor-scoped run history…</div> : null}
+    {!canOperate ? <p className="benchmark-readonly" role="status">Een operator- of beheerderssessie is vereist om de LAB-benchmarkgeschiedenis te lezen of runs te starten en te annuleren.</p> : null}
+    {refreshError ? <div className="error-banner" role="alert"><strong>Benchmarkgegevens konden niet vernieuwd worden</strong><span>{refreshError}</span><button type="button" onClick={() => void load()}>Gegevens opnieuw laden</button></div> : null}
+    {loading ? <div className="state-card" role="status"><span className="state-spinner" />Benchmarksuite, exacte LAB-koppelingen en runhistoriek van deze operator laden…</div> : null}
     {canOperate ? <>
-      <section className="benchmark-overview-grid" aria-label="Benchmark suite and target selection">
+      <section className="benchmark-overview-grid" aria-label="Selectie van benchmarksuite en doel">
         <article className="panel benchmark-suite-card">
-          <div className="panel-header"><div><span className="eyebrow">IMMUTABLE SUITE</span><h2>Selected benchmark</h2></div><Activity size={19} aria-hidden="true" /></div>
+          <div className="panel-header"><div><span className="eyebrow">Onveranderlijke suite</span><h2>Gekozen benchmark</h2></div><Activity size={19} aria-hidden="true" /></div>
           {evidence.suites.filter((item) => item.capability === "rag.embedding@1").length ? <>
-            <label>Performance suite<select value={suiteId} disabled={Boolean(pendingStart) || starting} onChange={(event) => setSuiteId(event.target.value)}>
-              <option value="">Select an immutable suite</option>{evidence.suites.filter((item) => item.capability === "rag.embedding@1").map((item) => <option key={item.id} value={item.id}>{item.key} · revision {item.revision}</option>)}
+            <label>Prestatiesuite<select value={suiteId} disabled={Boolean(pendingStart) || starting} onChange={(event) => setSuiteId(event.target.value)}>
+              <option value="">Kies een onveranderlijke suite</option>{evidence.suites.filter((item) => item.capability === "rag.embedding@1").map((item) => <option key={item.id} value={item.id}>{item.key} · revisie {item.revision}</option>)}
             </select></label>
             {suite ? <dl className="benchmark-facts">
-              <Fact label="Capability" value={suite.capability} /><Fact label="Suite key" value={suite.key} />
-              <Fact label="Suite revision" value={String(suite.revision)} /><Fact label="Dataset revision" value={suite.dataset_revision} />
-              <Fact label="Fixed invocations" value="4" /><Fact label="Immutable since" value={dateTime(suite.immutable_at)} />
-            </dl> : <p>Select the pinned suite revision before starting a run.</p>}
-          </> : <p>No immutable RAG embedding performance suite is available.</p>}
+              <Fact label="Capability" value={suite.capability} /><Fact label="Suitesleutel" value={suite.key} />
+              <Fact label="Suiterevisie" value={String(suite.revision)} /><Fact label="Datasetrevisie" value={suite.dataset_revision} />
+              <Fact label="Vaste aanroepen" value="4" /><Fact label="Onveranderlijk sinds" value={dateTime(suite.immutable_at)} />
+            </dl> : <p>Kies de vastgepinde suiterevisie voor je een run start.</p>}
+          </> : <p>Er is geen onveranderlijke prestatiesuite voor RAG-embeddings beschikbaar.</p>}
         </article>
 
         <article className="panel benchmark-target-card">
-          <div className="panel-header"><div><span className="eyebrow">EXACT LAB BINDING</span><h2>Choose the run target</h2></div><ShieldCheck size={19} aria-hidden="true" /></div>
+          <div className="panel-header"><div><span className="eyebrow">Exacte LAB-koppeling</span><h2>Kies het doel van de run</h2></div><ShieldCheck size={19} aria-hidden="true" /></div>
           <fieldset disabled={Boolean(pendingStart) || starting}>
-            <label>LAB-ready embedding candidate<select value={candidateId} onChange={(event) => { setCandidateId(event.target.value); setDeploymentId(""); setRouteId(""); }}>
-              <option value="">Select an eligible candidate</option>{candidateOptions.map((option) => <option key={option.candidate.id} value={option.candidate.id}>{option.candidate.id} · {option.profile.name} · {option.node.display_name}</option>)}
+            <label>LAB-klare embeddingkandidaat<select value={candidateId} onChange={(event) => { setCandidateId(event.target.value); setDeploymentId(""); setRouteId(""); }}>
+              <option value="">Kies een geschikte kandidaat</option>{candidateOptions.map((option) => <option key={option.candidate.id} value={option.candidate.id}>{option.candidate.id} · {option.profile.name} · {option.node.display_name}</option>)}
             </select></label>
-            <label>Capability deployment<select value={deploymentId} disabled={!candidateOption} onChange={(event) => { setDeploymentId(event.target.value); setRouteId(""); }}>
-              <option value="">Select the candidate deployment</option>{candidateOption?.deployments.map(({ deployment }) => <option key={deployment.id} value={deployment.id}>{deployment.id} · {deployment.channel} · {deployment.status}</option>)}
+            <label>Capability-deployment<select value={deploymentId} disabled={!candidateOption} onChange={(event) => { setDeploymentId(event.target.value); setRouteId(""); }}>
+              <option value="">Kies de deployment van de kandidaat</option>{candidateOption?.deployments.map(({ deployment }) => <option key={deployment.id} value={deployment.id}>{deployment.id} · {deployment.channel} · {deployment.status}</option>)}
             </select></label>
-            <label>Active experiment route<select value={routeId} disabled={!deploymentOption} onChange={(event) => setRouteId(event.target.value)}>
-              <option value="">Select the matching route</option>{deploymentOption?.routes.map((route) => <option key={route.id} value={route.id}>{route.route_key} · {route.id} · {route.purpose}</option>)}
+            <label>Actieve experimentroute<select value={routeId} disabled={!deploymentOption} onChange={(event) => setRouteId(event.target.value)}>
+              <option value="">Kies de bijbehorende route</option>{deploymentOption?.routes.map((route) => <option key={route.id} value={route.id}>{route.route_key} · {route.id} · {route.purpose}</option>)}
             </select></label>
           </fieldset>
           {candidateOption ? <dl className="benchmark-facts">
             {knownTargetKeys.map(([key, label]) => <Fact key={key} label={label} value={candidateOption.target[key]} />)}
-            <Fact label="Node eligibility" value="Online · LAB eligible · benchmark eligible" />
-          </dl> : <p>Only online, benchmark-eligible LAB nodes with a current matching approval and exact active route are offered.</p>}
-          {candidateId && !candidateOption ? <p className="benchmark-inline-warning">The selected candidate no longer matches current evidence. Refresh the data before starting.</p> : null}
+            <Fact label="Geschiktheid van node" value="Online · geschikt voor LAB · geschikt voor benchmark" />
+          </dl> : <p>Alleen online LAB-nodes die voor benchmarks geschikt zijn, met een actuele passende goedkeuring en een exacte actieve route, worden aangeboden.</p>}
+          {candidateId && !candidateOption ? <p className="benchmark-inline-warning">De gekozen kandidaat komt niet meer overeen met het actuele bewijs. Vernieuw de gegevens voor je start.</p> : null}
         </article>
       </section>
 
       <section className="panel benchmark-start-panel" aria-labelledby="benchmark-start-title">
-        <div><span className="eyebrow">EXPLICIT OPERATOR ACTION</span><h2 id="benchmark-start-title">Start a bounded run</h2>
-          <p>The server rechecks the candidate, approval, deployment and route before dispatch. Inputs stay inside the fixed suite; the browser does not send or store request text.</p>
+        <div><span className="eyebrow">Expliciete operatoractie</span><h2 id="benchmark-start-title">Een begrensde run starten</h2>
+          <p>De server controleert de kandidaat, goedkeuring, deployment en route opnieuw voor de run vertrekt. De invoer blijft binnen de vaste suite; de browser verstuurt of bewaart geen verzoektekst.</p>
         </div>
         <button type="button" className="benchmark-primary-action" disabled={!bindingReady || starting || !current()} onClick={() => void startRun()}>
-          <FlaskConical size={15} aria-hidden="true" />{starting ? "Starting benchmark…" : pendingStart ? "Retry same start request" : "Start benchmark"}
+          <FlaskConical size={15} aria-hidden="true" />{starting ? "Benchmark starten…" : pendingStart ? "Zelfde startverzoek opnieuw proberen" : "Benchmark starten"}
         </button>
-        {pendingStart ? <small role="status">The start outcome is not confirmed. Retry will reuse the same idempotency key and exact target.</small> : null}
-        {startError ? <p role="alert" className="error-banner"><strong>Run was not confirmed</strong><span>{startError}</span></p> : null}
+        {pendingStart ? <small role="status">De uitkomst van de start is niet bevestigd. Opnieuw proberen gebruikt dezelfde idempotentiesleutel en hetzelfde exacte doel.</small> : null}
+        {startError ? <p role="alert" className="error-banner"><strong>Run is niet bevestigd</strong><span>{startError}</span></p> : null}
         {startNotice ? <p role="status" className="benchmark-success">{startNotice}</p> : null}
       </section>
 
-      <section className="benchmark-history-layout" aria-label="Benchmark run history and results">
+      <section className="benchmark-history-layout" aria-label="Historiek en resultaten van benchmarkruns">
         <article className="panel benchmark-history">
-          <div className="panel-header"><div><span className="eyebrow">OPERATOR-SCOPED HISTORY · NEWEST FIRST</span><h2>Benchmark runs</h2></div><button type="button" className="icon-action" aria-label="Refresh benchmark runs" onClick={() => void refreshRuns()}><RefreshCw size={15} /></button></div>
+          <div className="panel-header"><div><span className="eyebrow">Historiek van deze operator · nieuwste eerst</span><h2>Benchmarkruns</h2></div><button type="button" className="icon-action" aria-label="Benchmarkruns vernieuwen" onClick={() => void refreshRuns()}><RefreshCw size={15} /></button></div>
           {evidence.runs.length ? <ul className="benchmark-run-list">{evidence.runs.map((run) => <li key={run.id}>
             <button type="button" className={run.id === selectedRunId ? "benchmark-run-row selected" : "benchmark-run-row"} aria-pressed={run.id === selectedRunId} onClick={() => setSelectedRunId(run.id)}>
               <span className="benchmark-run-summary"><strong>{run.contract.suite_key || run.id}</strong><small>{run.id} · {dateTime(run.created_at)}</small></span>
-              <span className={`status-chip ${statusClass(run.status)}`}>{run.status.replaceAll("_", " ")}</span>
+              <span className={`status-chip ${statusClass(run.status)}`}>{statusWord(run.status)}</span>
               <span className="benchmark-run-progress">{run.progress.completed_invocations}/{run.progress.total_invocations}</span>
             </button>
-          </li>)}</ul> : <p className="empty">No benchmark runs are recorded for this operator.</p>}
+          </li>)}</ul> : <p className="empty">Er zijn geen benchmarkruns geregistreerd voor deze operator.</p>}
           {nextRunCursor ? <button type="button" className="benchmark-load-more" disabled={loadingMoreRuns || loading} onClick={() => void loadMoreRuns()}>
-            {loadingMoreRuns ? "Loading older runs…" : "Load more runs"}
+            {loadingMoreRuns ? "Oudere runs laden…" : "Meer runs laden"}
           </button> : null}
         </article>
 
         <article className="panel benchmark-detail" aria-live="polite">
           {selectedRun ? <RunDetail run={selectedRun} loading={detailLoading} cancelling={cancelling}
             cancelError={cancelError} onCancel={() => void cancelRun(selectedRun)} />
-            : <div className="benchmark-empty-detail"><FlaskConical size={24} aria-hidden="true" /><h2>Run results</h2><p>Select a run in the history or start a new bounded benchmark.</p></div>}
+            : <div className="benchmark-empty-detail"><FlaskConical size={24} aria-hidden="true" /><h2>Runresultaten</h2><p>Kies een run in de historiek of start een nieuwe begrensde benchmark.</p></div>}
         </article>
       </section>
     </> : null}
@@ -409,78 +416,78 @@ function RunDetail({ run, loading, cancelling, cancelError, onCancel }: {
   const canCancel = run.status === "accepted" || run.status === "running";
   return <div className="benchmark-run-detail">
     <header className="benchmark-run-detail-header">
-      <div><span className="eyebrow">{run.capability} · {run.contract.suite_key}</span><h2>Run results</h2><code>{run.id}</code></div>
-      <span className={`status-chip ${statusClass(run.status)}`}>{run.status.replaceAll("_", " ")}</span>
+      <div><span className="eyebrow">{run.capability} · {run.contract.suite_key}</span><h2>Runresultaten</h2><code>{run.id}</code></div>
+      <span className={`status-chip ${statusClass(run.status)}`}>{statusWord(run.status)}</span>
     </header>
     <div className="benchmark-progress-summary">
-      <div><strong>{progress}/{run.progress.total_invocations}</strong><span>completed invocations</span></div>
-      {run.progress.active_case ? <div><strong>{run.progress.active_case}</strong><span>active case</span></div> : null}
-      {run.progress.active_case ? <div><strong>Running</strong><span>progress updates automatically</span></div> : null}
-      {loading ? <span className="muted">Refreshing run detail…</span> : null}
+      <div><strong>{progress}/{run.progress.total_invocations}</strong><span>voltooide aanroepen</span></div>
+      {run.progress.active_case ? <div><strong>{run.progress.active_case}</strong><span>actieve case</span></div> : null}
+      {run.progress.active_case ? <div><strong>Bezig</strong><span>voortgang wordt automatisch bijgewerkt</span></div> : null}
+      {loading ? <span className="muted">Rundetails vernieuwen…</span> : null}
     </div>
-    <progress max={run.progress.total_invocations} value={progress} aria-label="Benchmark invocation progress" />
-    {canCancel ? <button type="button" className="danger benchmark-cancel" disabled={cancelling} onClick={onCancel}><Ban size={14} aria-hidden="true" />{cancelling ? "Requesting cancellation…" : "Cancel run"}</button> : null}
-    {run.status === "cancel_requested" ? <p className="benchmark-inline-warning">Cancellation was requested. The active LAB child is stopping.</p> : null}
-    {run.failure_code ? <p className="benchmark-inline-error" role="alert"><strong>Run failure</strong><code>{run.failure_code}</code></p> : null}
-    {cancelError ? <p className="error-banner" role="alert"><strong>Cancellation was not confirmed</strong><span>{cancelError}</span></p> : null}
+    <progress max={run.progress.total_invocations} value={progress} aria-label="Voortgang van benchmarkaanroepen" />
+    {canCancel ? <button type="button" className="danger benchmark-cancel" disabled={cancelling} onClick={onCancel}><Ban size={14} aria-hidden="true" />{cancelling ? "Annulering aanvragen…" : "Run annuleren"}</button> : null}
+    {run.status === "cancel_requested" ? <p className="benchmark-inline-warning">Annulering is aangevraagd. De actieve LAB-subrun wordt gestopt.</p> : null}
+    {run.failure_code ? <p className="benchmark-inline-error" role="alert"><strong>Run mislukt</strong><code>{run.failure_code}</code></p> : null}
+    {cancelError ? <p className="error-banner" role="alert"><strong>Annulering is niet bevestigd</strong><span>{cancelError}</span></p> : null}
 
-    <section aria-labelledby="benchmark-metrics-title"><div className="benchmark-section-heading"><span className="eyebrow">MEASURED EVIDENCE</span><h3 id="benchmark-metrics-title">Performance metrics</h3></div><Metrics metrics={run.results.metrics} /></section>
-    <section className="benchmark-quality-note" aria-label="Project quality metrics">
-      <span className="status-chip degraded">UNKNOWN</span><div><strong>Project quality is not measured by this suite.</strong><p>This performance run has no project corpus or relevance labels. Recall@k, MRR and NDCG@k remain UNKNOWN.</p></div>
+    <section aria-labelledby="benchmark-metrics-title"><div className="benchmark-section-heading"><span className="eyebrow">Gemeten bewijs</span><h3 id="benchmark-metrics-title">Prestatiemetingen</h3></div><Metrics metrics={run.results.metrics} /></section>
+    <section className="benchmark-quality-note" aria-label="Kwaliteitsmetingen van project">
+      <span className="status-chip degraded">Onbekend</span><div><strong>Projectkwaliteit wordt door deze suite niet gemeten.</strong><p>Deze prestatierun heeft geen projectcorpus of relevantielabels. Recall@k, MRR en NDCG@k blijven onbekend.</p></div>
     </section>
-    <section aria-labelledby="benchmark-attempts-title"><div className="benchmark-section-heading"><span className="eyebrow">ALLOWLISTED GATEWAY OBSERVATIONS</span><h3 id="benchmark-attempts-title">Invocation history</h3></div>
+    <section aria-labelledby="benchmark-attempts-title"><div className="benchmark-section-heading"><span className="eyebrow">Toegestane gatewaywaarnemingen</span><h3 id="benchmark-attempts-title">Aanroephistoriek</h3></div>
       {run.results.execution.attempts.length ? <ul className="benchmark-attempt-list">{run.results.execution.attempts.map((attempt) => <li key={attempt.lab_run_id}>
-        <div><strong>{attempt.case_id}</strong><small>LAB run {attempt.lab_run_id}</small></div>
-        <span className={`status-chip ${statusClass(attempt.status)}`}>{attempt.failure_code ?? attempt.status.replaceAll("_", " ")}</span>
-        <span>{attempt.gateway.cold === null ? "Cold/warm UNKNOWN" : attempt.gateway.cold ? "Cold" : "Warm"}</span>
-        <span>Total {milliseconds(attempt.gateway.total_latency_ms)}</span>
-      </li>)}</ul> : <p className="empty">Invocation evidence appears as each case finishes.</p>}
+        <div><strong>{attempt.case_id}</strong><small>LAB-run {attempt.lab_run_id}</small></div>
+        <span className={`status-chip ${statusClass(attempt.status)}`}>{attempt.failure_code ?? statusWord(attempt.status)}</span>
+        <span>{attempt.gateway.cold === null ? "Koud/warm onbekend" : attempt.gateway.cold ? "Koud" : "Warm"}</span>
+        <span>Totaal {milliseconds(attempt.gateway.total_latency_ms)}</span>
+      </li>)}</ul> : <p className="empty">Aanroepbewijs verschijnt zodra elke case klaar is.</p>}
     </section>
-    <details className="benchmark-provenance"><summary>Run provenance</summary>
+    <details className="benchmark-provenance"><summary>Herkomst van de run</summary>
       <dl className="benchmark-facts">
-        <Fact label="Capability deployment" value={run.capability_deployment_id} />
+        <Fact label="Capability-deployment" value={run.capability_deployment_id} />
         <Fact label="Deployment" value={run.contract.deployment_id} />
-        <Fact label="Model revision SHA" value={run.contract.model_revision_sha ?? "UNKNOWN"} />
-        <Fact label="Artifact SHA-256" value={run.contract.artifact_sha256 ?? "UNKNOWN"} />
-        <Fact label="Suite revision" value={`${run.contract.suite_key} · ${run.contract.suite_revision}`} />
-        <Fact label="Dataset revision" value={run.contract.dataset_revision} />
-        <Fact label="Started" value={dateTime(run.contract.started_at)} />
-        <Fact label="Completed" value={dateTime(run.completed_at ?? run.contract.completed_at)} />
-        <Fact label="Environment comparable" value={run.results.metrics.environment_comparable ? "Yes" : "No"} />
-        <Fact label="Pinned target snapshot" value={snapshotSummary(run.target_snapshot)} />
+        <Fact label="SHA van modelversie" value={run.contract.model_revision_sha ?? "Onbekend"} />
+        <Fact label="Artifact-SHA-256" value={run.contract.artifact_sha256 ?? "Onbekend"} />
+        <Fact label="Suiterevisie" value={`${run.contract.suite_key} · ${run.contract.suite_revision}`} />
+        <Fact label="Datasetrevisie" value={run.contract.dataset_revision} />
+        <Fact label="Gestart" value={dateTime(run.contract.started_at)} />
+        <Fact label="Voltooid" value={dateTime(run.completed_at ?? run.contract.completed_at)} />
+        <Fact label="Omgeving vergelijkbaar" value={run.results.metrics.environment_comparable ? "Ja" : "Nee"} />
+        <Fact label="Vastgepinde momentopname van doel" value={snapshotSummary(run.target_snapshot)} />
       </dl>
-      <details className="benchmark-environment"><summary>Captured runtime environment</summary><pre>{run.contract.environment === null ? "UNKNOWN" : JSON.stringify(run.contract.environment, null, 2)}</pre></details>
+      <details className="benchmark-environment"><summary>Vastgelegde runtime-omgeving</summary><pre>{run.contract.environment === null ? "Onbekend" : JSON.stringify(run.contract.environment, null, 2)}</pre></details>
     </details>
-    {run.status === "completed" ? <p className="benchmark-completion-note">This run records LAB evidence only. Review the results separately before using the governed lifecycle workflow; completion does not change production routing.</p> : null}
+    {run.status === "completed" ? <p className="benchmark-completion-note">Deze run registreert alleen LAB-bewijs. Beoordeel de resultaten apart voor je de beheerde levenscyclusflow gebruikt; voltooiing wijzigt de productieroutering niet.</p> : null}
   </div>;
 }
 
 function snapshotSummary(snapshot: Record<string, unknown>): string {
   const values = knownTargetKeys.flatMap(([key]) => typeof snapshot[key] === "string" ? [snapshot[key] as string] : []);
-  return values.length ? values.join(" · ") : "Pinned by the backend; fields are not available in this response.";
+  return values.length ? values.join(" · ") : "Vastgepind door de backend; velden zijn niet beschikbaar in dit antwoord.";
 }
 
 function Metrics({ metrics }: { metrics: BenchmarkMetrics }) {
   return <div className="benchmark-metric-groups">
     <div className="benchmark-metric-grid">
-      <Metric label="Initial request latency" value={milliseconds(metrics.initial_request_latency_ms)} detail="First observed Gateway total latency; not labeled cold" />
-      <Metric label="Cold load · p50 / p95" value={`${milliseconds(metrics.cold_load_latency_ms.p50)} / ${milliseconds(metrics.cold_load_latency_ms.p95)}`} detail={`${metrics.cold_load_latency_ms.samples} measured cold loads`} />
-      <Metric label="Warm request · p50 / p95" value={`${milliseconds(metrics.warm_latency_ms.p50)} / ${milliseconds(metrics.warm_latency_ms.p95)}`} detail={`${metrics.warm_latency_ms.samples} measured warm calls`} />
-      <Metric label="Total latency · p50 / p95" value={`${milliseconds(metrics.total_latency_ms.p50)} / ${milliseconds(metrics.total_latency_ms.p95)}`} detail={`${metrics.total_latency_ms.samples} observed calls`} />
-      <Metric label="Vectors per inference second" value={finite(metrics.throughput.successful_vectors_per_inference_second) ? metrics.throughput.successful_vectors_per_inference_second.toFixed(2) : "UNKNOWN"} detail={`${metrics.throughput.measured_vectors} measured vectors · ${metrics.throughput.inference_samples} inference samples`} />
-      <Metric label="Successful vector coverage" value={percentage(metrics.throughput.successful_vectors_coverage)} detail="Measured vectors divided by successful invocations" />
-      <Metric label="Observed calls per second" value={finite(metrics.throughput.successful_calls_per_observed_second) ? metrics.throughput.successful_calls_per_observed_second.toFixed(2) : "UNKNOWN"} detail={finite(metrics.throughput.observed_elapsed_ms) ? `${metrics.throughput.observed_elapsed_ms.toFixed(1)} ms observed elapsed time` : "Observed duration UNKNOWN"} />
-      <Metric label="Failure rate" value={percentage(metrics.failures.rate)} detail={`${metrics.failures.failed} failed of ${metrics.failures.attempted} attempted`} />
+      <Metric label="Latentie eerste verzoek" value={milliseconds(metrics.initial_request_latency_ms)} detail="Eerste waargenomen totale gatewaylatentie; niet als koud gemarkeerd" />
+      <Metric label="Koude lading · p50 / p95" value={`${milliseconds(metrics.cold_load_latency_ms.p50)} / ${milliseconds(metrics.cold_load_latency_ms.p95)}`} detail={`${metrics.cold_load_latency_ms.samples} gemeten koude ladingen`} />
+      <Metric label="Warm verzoek · p50 / p95" value={`${milliseconds(metrics.warm_latency_ms.p50)} / ${milliseconds(metrics.warm_latency_ms.p95)}`} detail={`${metrics.warm_latency_ms.samples} gemeten warme aanroepen`} />
+      <Metric label="Totale latentie · p50 / p95" value={`${milliseconds(metrics.total_latency_ms.p50)} / ${milliseconds(metrics.total_latency_ms.p95)}`} detail={`${metrics.total_latency_ms.samples} waargenomen aanroepen`} />
+      <Metric label="Vectoren per inferentieseconde" value={finite(metrics.throughput.successful_vectors_per_inference_second) ? formatDecimal(metrics.throughput.successful_vectors_per_inference_second, 2) : "Onbekend"} detail={`${metrics.throughput.measured_vectors} gemeten vectoren · ${metrics.throughput.inference_samples} inferentiesamples`} />
+      <Metric label="Dekking van geslaagde vectoren" value={percentage(metrics.throughput.successful_vectors_coverage)} detail="Gemeten vectoren gedeeld door geslaagde aanroepen" />
+      <Metric label="Waargenomen aanroepen per seconde" value={finite(metrics.throughput.successful_calls_per_observed_second) ? formatDecimal(metrics.throughput.successful_calls_per_observed_second, 2) : "Onbekend"} detail={finite(metrics.throughput.observed_elapsed_ms) ? `${formatDecimal(metrics.throughput.observed_elapsed_ms, 1)} ms waargenomen verstreken tijd` : "Waargenomen duur onbekend"} />
+      <Metric label="Foutpercentage" value={percentage(metrics.failures.rate)} detail={`${metrics.failures.failed} mislukt van ${metrics.failures.attempted} geprobeerd`} />
     </div>
-    <section className="benchmark-telemetry" aria-label="Target-matched GPU and VRAM telemetry">
-      <div className="benchmark-telemetry-heading"><span className="eyebrow">TARGET-MATCHED WORKER SAMPLES</span><strong>{metrics.gpu_vram.target_matched_samples} observations · {metrics.gpu_vram.target_accelerator_uuid ?? "accelerator UNKNOWN"}</strong></div>
+    <section className="benchmark-telemetry" aria-label="GPU- en VRAM-telemetrie van het gekozen doel">
+      <div className="benchmark-telemetry-heading"><span className="eyebrow">Workersamples van het gekozen doel</span><strong>{metrics.gpu_vram.target_matched_samples} waarnemingen · {metrics.gpu_vram.target_accelerator_uuid ?? "accelerator onbekend"}</strong></div>
       <div className="benchmark-metric-grid benchmark-telemetry-grid">
-        <Metric label="GPU telemetry" value={metrics.gpu_vram.telemetry_status} detail={`${metrics.gpu_vram.measured_samples} measured resource samples`} />
-        <Metric label="Peak used VRAM" value={metrics.gpu_vram.vram_status === "MEASURED" ? bytes(metrics.gpu_vram.peak_used_vram_bytes) : "UNKNOWN"} detail={`VRAM status ${metrics.gpu_vram.vram_status}`} />
-        <Metric label="Peak process VRAM" value={metrics.gpu_vram.vram_status === "MEASURED" ? bytes(metrics.gpu_vram.peak_process_used_vram_bytes) : "UNKNOWN"} detail="Only matching target measurements are included" />
-        <Metric label="Minimum free VRAM" value={metrics.gpu_vram.vram_status === "MEASURED" ? bytes(metrics.gpu_vram.minimum_free_vram_bytes) : "UNKNOWN"} detail="Only matching target measurements are included" />
-        <Metric label="Peak GPU utilization" value={metrics.gpu_vram.gpu_utilization_status === "MEASURED" && finite(metrics.gpu_vram.peak_gpu_utilization_percent) ? `${metrics.gpu_vram.peak_gpu_utilization_percent.toFixed(1)}%` : "UNKNOWN"} detail={`GPU utilization status ${metrics.gpu_vram.gpu_utilization_status}`} />
-        <Metric label="Telemetry source" value={metrics.gpu_vram.source ?? "UNKNOWN"} detail="Resource observations are target-bound" />
+        <Metric label="GPU-telemetrie" value={measuredWord(metrics.gpu_vram.telemetry_status)} detail={`${metrics.gpu_vram.measured_samples} gemeten resourcesamples`} />
+        <Metric label="Piek gebruikt VRAM" value={metrics.gpu_vram.vram_status === "MEASURED" ? bytes(metrics.gpu_vram.peak_used_vram_bytes) : "Onbekend"} detail={`VRAM-status: ${measuredWord(metrics.gpu_vram.vram_status)}`} />
+        <Metric label="Piek VRAM van proces" value={metrics.gpu_vram.vram_status === "MEASURED" ? bytes(metrics.gpu_vram.peak_process_used_vram_bytes) : "Onbekend"} detail="Alleen metingen van het gekozen doel zijn opgenomen" />
+        <Metric label="Minimaal vrij VRAM" value={metrics.gpu_vram.vram_status === "MEASURED" ? bytes(metrics.gpu_vram.minimum_free_vram_bytes) : "Onbekend"} detail="Alleen metingen van het gekozen doel zijn opgenomen" />
+        <Metric label="Piek GPU-gebruik" value={metrics.gpu_vram.gpu_utilization_status === "MEASURED" && finite(metrics.gpu_vram.peak_gpu_utilization_percent) ? `${formatDecimal(metrics.gpu_vram.peak_gpu_utilization_percent, 1)}%` : "Onbekend"} detail={`Status GPU-gebruik: ${measuredWord(metrics.gpu_vram.gpu_utilization_status)}`} />
+        <Metric label="Telemetriebron" value={metrics.gpu_vram.source ?? "Onbekend"} detail="Resourcewaarnemingen zijn aan het doel gebonden" />
       </div>
     </section>
   </div>;

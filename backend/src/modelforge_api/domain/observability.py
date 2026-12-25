@@ -413,6 +413,27 @@ class OperationsOverview(OperationalModel):
     history_available: bool
 
 
+# Endpoints an idle worker, agent or container health check calls every few seconds. A successful
+# call is only counted in the metrics; a failure is still logged.
+ROUTINE_POLL_PATHS = frozenset(
+    {
+        "/api/v1/agent/serving-jobs/next",
+        "/api/v1/agent/runtime-probes/next",
+        "/api/v1/agent/artifact-jobs/next",
+        "/api/v1/agent/serving-state",
+        "/api/v1/agent/heartbeat",
+        "/api/v1/agent/telemetry",
+        "/api/v1/agent/external-creative/demand",
+        "/api/v1/agent/ollama-inventory",
+        "/api/v1/health/live",
+    }
+)
+
+
+def is_routine_poll(path: str, status_code: int) -> bool:
+    return status_code < 400 and path in ROUTINE_POLL_PATHS
+
+
 def route_class(path: str) -> str:
     if path.startswith("/api/v1/capabilities/") or path == "/v1/embeddings":
         return "gateway"

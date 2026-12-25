@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, operatorSessionVersion } from "../lib/api";
 import type { SelectedModelReplacementPreview } from "../types";
+import { formatDateTime } from "../lib/format";
 
 export function SelectedModelReplacementPanel({ comparisonId, onClose }: { comparisonId: string; onClose: () => void }) {
   return <ReplacementReview key={`${comparisonId}:${operatorSessionVersion()}`} comparisonId={comparisonId} onClose={onClose} />;
@@ -16,30 +17,30 @@ function ReplacementReview({ comparisonId, onClose }: { comparisonId: string; on
     setPreview(null); setError(null);
     void api.selectedModelReplacementPreview(comparisonId).then((value) => {
       if (active && session === operatorSessionVersion()) {
-        if (value.comparison_id !== comparisonId) setError("The review response belongs to a different comparison. Refresh the review.");
+        if (value.comparison_id !== comparisonId) setError("Het resultaat van de beoordeling hoort bij een andere vergelijking. Vernieuw de beoordeling.");
         else setPreview(value);
       }
     }).catch((cause: unknown) => {
-      if (active && session === operatorSessionVersion()) setError(cause instanceof Error ? cause.message : "Replacement review failed.");
+      if (active && session === operatorSessionVersion()) setError(cause instanceof Error ? cause.message : "Beoordeling van de vervanging is mislukt.");
     });
     return () => { active = false; };
   }, [comparisonId, refresh]);
-  return <section className="panel" aria-label="Replacement impact review">
-    <h3>Replacement impact review</h3>
-    <p>This is a read-only snapshot. Your projects continue using their current model. An approved lifecycle operation must revalidate the evidence before any replacement.</p>
-    <div className="onboarding-actions"><button className="standalone-action" onClick={() => setRefresh((value) => value + 1)}>Refresh replacement review</button><button className="standalone-action" onClick={onClose}>Close replacement review</button></div>
-    {error ? <p role="alert">{error}</p> : !preview ? <p role="status">Loading replacement impact…</p> : null}
+  return <section className="panel" aria-label="Impactbeoordeling van de vervanging">
+    <h3>Impactbeoordeling van de vervanging</h3>
+    <p>Dit is een momentopname die je alleen kunt lezen. Je projecten blijven hun huidige model gebruiken. Een goedgekeurde levenscyclusbewerking moet het bewijs opnieuw valideren vóór een vervanging.</p>
+    <div className="onboarding-actions"><button className="standalone-action" onClick={() => setRefresh((value) => value + 1)}>Beoordeling vernieuwen</button><button className="standalone-action" onClick={onClose}>Beoordeling sluiten</button></div>
+    {error ? <p role="alert">{error}</p> : !preview ? <p role="status">Impact van de vervanging laden…</p> : null}
     {preview ? <>
-      <dl><dt>Current deployment</dt><dd>{preview.current_deployment_id}</dd><dt>Proposed candidate</dt><dd>{preview.candidate_deployment_id}</dd><dt>Route generation</dt><dd>{preview.route_generation ?? "Unavailable — refresh after resolving route blockers"}</dd></dl>
-      <p>{preview.same_embedding_space ? "Both deployments use the same immutable embedding space. The existing index identity can be retained for this route transition." : "The embedding space differs or cannot be established. A verified reindex and consumer index/profile cutover are required before replacement; existing vectors cannot be silently reused."}</p>
-      <h4>All affected project requirements ({preview.affected_bindings.length})</h4>
-      {preview.affected_bindings.length ? <ul>{preview.affected_bindings.map((binding) => <li key={binding.project_binding_id}><strong>{binding.project_name}</strong> · requirement {binding.project_binding_id}<p>{binding.eligible ? "Eligible comparison recorded" : "Resolve this project's comparison evidence before replacement"}{binding.comparison_status ? ` · ${binding.comparison_status.replaceAll("_", " ")}` : " · no comparison available"}</p></li>)}</ul> : <p>No affected stable project requirements were established.</p>}
-      <h4>Required follow-up</h4>
-      {preview.blockers.length ? <ul>{preview.blockers.map((blocker, index) => <li key={`${blocker.code}:${blocker.project_binding_id}:${index}`}>{blocker.message}{blocker.project_binding_id ? ` (requirement ${blocker.project_binding_id})` : ""}</li>)}</ul> : <p>No blockers were found by this preview. This does not grant approval or complete a replacement.</p>}
-      <p>Production validation must be satisfied. Deferred validation cannot authorize this route change.</p>
-      <h4>Available production approvals ({preview.production_approvals.length})</h4>
-      {preview.production_approvals.length ? <ul>{preview.production_approvals.map((approval) => <li key={approval.id}>Approved by {approval.approved_by} · {new Date(approval.approved_at).toLocaleString()} · approval {approval.id}</li>)}</ul> : <p>No currently usable production approval was found. Complete candidate production qualification and approval first.</p>}
-      <p>Replacement execution is available through the governed lifecycle process. This review does not submit or approve an operation.</p>
+      <dl><dt>Huidige uitrol</dt><dd>{preview.current_deployment_id}</dd><dt>Voorgestelde kandidaat</dt><dd>{preview.candidate_deployment_id}</dd><dt>Routegeneratie</dt><dd>{preview.route_generation ?? "Niet beschikbaar — vernieuw nadat de routeblokkades zijn opgelost"}</dd></dl>
+      <p>{preview.same_embedding_space ? "Beide uitrols gebruiken dezelfde onveranderlijke embeddingruimte. De bestaande indexidentiteit kan behouden blijven voor deze route-overgang." : "De embeddingruimte verschilt of kan niet worden vastgesteld. Voor de vervanging zijn een gecontroleerde herindexering en een overschakeling van index/profiel bij de consument nodig; bestaande vectoren kunnen niet stilzwijgend worden hergebruikt."}</p>
+      <h4>Alle betrokken projectvereisten ({preview.affected_bindings.length})</h4>
+      {preview.affected_bindings.length ? <ul>{preview.affected_bindings.map((binding) => <li key={binding.project_binding_id}><strong>{binding.project_name}</strong> · vereiste {binding.project_binding_id}<p>{binding.eligible ? "Geschikte vergelijking geregistreerd" : "Los het vergelijkingsbewijs van dit project op vóór de vervanging"}{binding.comparison_status ? ` · ${binding.comparison_status.replaceAll("_", " ")}` : " · geen vergelijking beschikbaar"}</p></li>)}</ul> : <p>Er zijn geen betrokken stabiele projectvereisten vastgesteld.</p>}
+      <h4>Vereiste opvolging</h4>
+      {preview.blockers.length ? <ul>{preview.blockers.map((blocker, index) => <li key={`${blocker.code}:${blocker.project_binding_id}:${index}`}>{blocker.message}{blocker.project_binding_id ? ` (vereiste ${blocker.project_binding_id})` : ""}</li>)}</ul> : <p>Deze voorbeeldweergave vond geen blokkades. Dit geeft geen goedkeuring en voltooit geen vervanging.</p>}
+      <p>Productievalidatie moet vervuld zijn. Uitgestelde validatie kan deze routewijziging niet autoriseren.</p>
+      <h4>Beschikbare productiegoedkeuringen ({preview.production_approvals.length})</h4>
+      {preview.production_approvals.length ? <ul>{preview.production_approvals.map((approval) => <li key={approval.id}>Goedgekeurd door {approval.approved_by} · {formatDateTime(approval.approved_at)} · goedkeuring {approval.id}</li>)}</ul> : <p>Er is geen bruikbare productiegoedkeuring gevonden. Rond eerst de productiekwalificatie en goedkeuring van de kandidaat af.</p>}
+      <p>De vervanging zelf verloopt via het beheerde levenscyclusproces. Deze beoordeling dient geen bewerking in en keurt er geen goed.</p>
     </> : null}
   </section>;
 }

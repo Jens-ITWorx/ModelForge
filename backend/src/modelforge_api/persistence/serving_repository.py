@@ -4,9 +4,10 @@ import uuid
 from datetime import datetime, timedelta
 from typing import TypeVar
 
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from modelforge_api.db import rows_affected
 from modelforge_api.persistence.models import (
     Accelerator,
     AcceleratorTelemetryLatest,
@@ -233,6 +234,57 @@ class ServingRepository:
             query = query.with_for_update(skip_locked=skip_locked)
         return self.session.scalar(query)
 
+    def deployment_residencies_for_sweep(
+        self,
+    ) -> list[tuple[CapabilityDeployment, ResidencyAllocation]]:
+        """Every deployment with its residency, locked in one query; busy rows are skipped."""
+        return [
+            (deployment, residency)
+            for deployment, residency in self.session.execute(
+                select(CapabilityDeployment, ResidencyAllocation)
+                .join(
+                    ResidencyAllocation,
+                    ResidencyAllocation.capability_deployment_id == CapabilityDeployment.id,
+                )
+                .order_by(CapabilityDeployment.created_at.desc())
+                .with_for_update(of=ResidencyAllocation, skip_locked=True)
+            )
+        ]
+
+    def node_residencies_to_reconcile(
+        self,
+        node_id: uuid.UUID,
+        *,
+        exclude_deployment_ids: set[uuid.UUID],
+        other_than_worker: str | None = None,
+    ) -> list[tuple[CapabilityDeployment, ResidencyAllocation]]:
+        """Lock, in one query, the node's non-cold residencies a worker report must correct.
+
+        A worker report used to read and lock every residency of the node one by one, about once a
+        second, although nearly all of them are cold or already match the report. Only the rows
+        that can change are returned, locked, in the order the per-row loop used.
+        """
+        query = (
+            select(CapabilityDeployment, ResidencyAllocation)
+            .join(
+                ResidencyAllocation,
+                ResidencyAllocation.capability_deployment_id == CapabilityDeployment.id,
+            )
+            .where(
+                CapabilityDeployment.compute_node_id == node_id,
+                ResidencyAllocation.state != "cold",
+            )
+            .order_by(CapabilityDeployment.created_at.desc())
+            .with_for_update(of=ResidencyAllocation)
+        )
+        if exclude_deployment_ids:
+            query = query.where(CapabilityDeployment.id.not_in(exclude_deployment_ids))
+        if other_than_worker is not None:
+            query = query.where(
+                ResidencyAllocation.worker_instance_id.is_distinct_from(other_than_worker)
+            )
+        return [(deployment, residency) for deployment, residency in self.session.execute(query)]
+
     def accelerator_residencies(self, accelerator_id: uuid.UUID) -> list[ResidencyAllocation]:
         return list(
             self.session.scalars(
@@ -387,6 +439,24 @@ class ServingRepository:
                 )
             )
         )
+
+    def claim_expired_lease(self, lease_id: uuid.UUID, now: datetime) -> bool:
+        """Move one expired lease out of its held state; True only for the caller that did it.
+
+        Concurrent reapers can select the same lease; the conditional update lets exactly one
+        of them win, so only that one lowers the residency counter.
+        """
+
+        result = self.session.execute(
+            update(ServingGpuLease)
+            .where(
+                ServingGpuLease.id == lease_id,
+                ServingGpuLease.state.in_(("pending", "granted", "active", "releasing")),
+            )
+            .values(state="expired", released_at=now, failure_code="LEASE_TIMEOUT")
+            .execution_options(synchronize_session=False)
+        )
+        return rows_affected(result) == 1
 
     def active_scheduler_policy(self) -> SchedulerPolicyRevision | None:
         return self.session.scalar(

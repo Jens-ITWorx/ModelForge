@@ -119,8 +119,10 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    # Busybox wget costs about 70 ms of CPU a check; starting Python cost about 0.5 s, every 10 s.
+    # 127.0.0.1, not localhost: localhost can resolve to ::1 first and wait out the timeout.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health/live')"]
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8000/api/v1/health/live"]
       interval: 10s
       timeout: 3s
       retries: 10

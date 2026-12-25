@@ -62,7 +62,7 @@ const candidateManifestEntry = JSON.stringify({
 });
 
 function selectCandidateBundleImage(): void {
-  fireEvent.change(screen.getByLabelText(/Node Agent image entry from the release manifest/i), { target: { value: candidateManifestEntry } });
+  fireEvent.change(screen.getByLabelText(/Node Agent-imagegegevens uit het releasemanifest/i), { target: { value: candidateManifestEntry } });
 }
 
 afterEach(() => {
@@ -83,7 +83,7 @@ describe("HardwareWorkspace Quick Jump target", () => {
     expect(screen.queryByRole("heading", { name: "host-a" })).not.toBeInTheDocument();
 
     view.rerender(<HardwareWorkspace {...props} targetNodeId="missing-node" />);
-    expect(screen.getByRole("status")).toHaveTextContent(/Node missing-node is not in the loaded hardware index/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/Node missing-node staat niet in de geladen hardware-index/i);
     expect(screen.queryByRole("heading", { name: "host-a" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "host-b" })).not.toBeInTheDocument();
 
@@ -94,10 +94,10 @@ describe("HardwareWorkspace Quick Jump target", () => {
   it.each(["viewer", "operator"] as const)("hides node lifecycle and credential recovery actions from %s", (role) => {
     render(<HardwareWorkspace role={role} hardware={hardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
 
-    expect(screen.getByText(/Node lifecycle actions are restricted to administrators/i)).toBeInTheDocument();
-    expect(screen.getByText(/Credential recovery is restricted to administrators/i)).toBeInTheDocument();
-    expect(screen.getByText(/Node decommission is restricted to administrators/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Rotate node credential/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Levenscyclusacties van een node zijn beperkt tot beheerders/i)).toBeInTheDocument();
+    expect(screen.getByText(/Credentialherstel is beperkt tot beheerders/i)).toBeInTheDocument();
+    expect(screen.getByText(/Een node decommissionen is beperkt tot beheerders/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Nodecredential roteren/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Impact controleren/i })).not.toBeInTheDocument();
   });
 
@@ -123,21 +123,21 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" hardware={hardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={onChanged} onError={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Review disable impact/i }));
-    expect(await screen.findByText(/No blocking dependencies found/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Impact van uitschakelen controleren/i }));
+    expect(await screen.findByText(/Geen blokkerende afhankelijkheden gevonden/i)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const confirmButton = screen.getByRole("button", { name: /Confirm disable/i });
+    const confirmButton = screen.getByRole("button", { name: /Uitschakelen bevestigen/i });
     expect(confirmButton).toBeDisabled();
-    fireEvent.change(screen.getByLabelText(/Operator identity/i), { target: { value: "Jens" } });
-    fireEvent.change(screen.getByLabelText(/Reason/i), { target: { value: "Planned hardware maintenance after draining workloads." } });
-    fireEvent.change(screen.getByLabelText(/Type the persisted node identity/i), { target: { value: "wrong-node" } });
+    fireEvent.change(screen.getByLabelText(/Identiteit van de operator/i), { target: { value: "Jens" } });
+    fireEvent.change(screen.getByLabelText(/Reden voor de wijziging/i), { target: { value: "Planned hardware maintenance after draining workloads." } });
+    fireEvent.change(screen.getByLabelText(/Typ de persistente node-identiteit/i), { target: { value: "wrong-node" } });
     expect(confirmButton).toBeDisabled();
-    fireEvent.change(screen.getByLabelText(/Type the persisted node identity/i), { target: { value: "identity-node-a" } });
+    fireEvent.change(screen.getByLabelText(/Typ de persistente node-identiteit/i), { target: { value: "identity-node-a" } });
     expect(confirmButton).toBeEnabled();
     fireEvent.click(confirmButton);
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/Node disabled/i);
-    expect(screen.getByRole("status")).toHaveTextContent(/reject agent heartbeats/i);
+    expect(await screen.findByRole("status")).toHaveTextContent(/Node uitgeschakeld/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/weigert agent-heartbeats/i);
     const lifecycleCalls = fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/lifecycle"));
     expect(lifecycleCalls).toHaveLength(1);
     expect(JSON.parse(String(lifecycleCalls[0][1]?.body))).toEqual({
@@ -163,11 +163,11 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" hardware={hardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Review disable impact/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Impact van uitschakelen controleren/i }));
     expect(await screen.findByText(/active gpu lease · 1/i)).toBeInTheDocument();
     expect(screen.getByText(/GPU leases must be released first/i)).toBeInTheDocument();
-    expect(screen.getByText(/Resolve each blocker/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Confirm disable/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Los elke blokkering op/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Uitschakelen bevestigen/i })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -201,14 +201,14 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" hardware={disabledHardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={onChanged} onError={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Review enable impact/i }));
-    expect(await screen.findByText(/Agent credential, protocol and health readiness remain unknown/i)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(/Operator identity/i), { target: { value: "Jens" } });
-    fireEvent.change(screen.getByLabelText(/Reason/i), { target: { value: "Return the node after maintenance." } });
-    fireEvent.change(screen.getByLabelText(/Type the persisted node identity/i), { target: { value: "identity-node-a" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm enable/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Impact van inschakelen controleren/i }));
+    expect(await screen.findByText(/Agentcredential, protocol en gezondheid blijven onbekend/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Identiteit van de operator/i), { target: { value: "Jens" } });
+    fireEvent.change(screen.getByLabelText(/Reden voor de wijziging/i), { target: { value: "Return the node after maintenance." } });
+    fireEvent.change(screen.getByLabelText(/Typ de persistente node-identiteit/i), { target: { value: "identity-node-a" } });
+    fireEvent.click(screen.getByRole("button", { name: /Inschakelen bevestigen/i }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/remains offline until a fresh authenticated heartbeat/i);
+    expect(await screen.findByRole("status")).toHaveTextContent(/blijft offline tot een nieuwe geauthenticeerde heartbeat/i);
     expect(onChanged).toHaveBeenCalledWith(freshHardware);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
@@ -227,15 +227,15 @@ describe("HardwareWorkspace Quick Jump target", () => {
     });
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" hardware={hardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Review disable impact/i }));
-    await screen.findByText(/No blocking dependencies found/i);
-    fireEvent.change(screen.getByLabelText(/Operator identity/i), { target: { value: "Jens" } });
-    fireEvent.change(screen.getByLabelText(/Reason/i), { target: { value: "Planned hardware maintenance after draining workloads." } });
-    fireEvent.change(screen.getByLabelText(/Type the persisted node identity/i), { target: { value: "identity-node-a" } });
-    fireEvent.click(screen.getByRole("button", { name: /Confirm disable/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Impact van uitschakelen controleren/i }));
+    await screen.findByText(/Geen blokkerende afhankelijkheden gevonden/i);
+    fireEvent.change(screen.getByLabelText(/Identiteit van de operator/i), { target: { value: "Jens" } });
+    fireEvent.change(screen.getByLabelText(/Reden voor de wijziging/i), { target: { value: "Planned hardware maintenance after draining workloads." } });
+    fireEvent.change(screen.getByLabelText(/Typ de persistente node-identiteit/i), { target: { value: "identity-node-a" } });
+    fireEvent.click(screen.getByRole("button", { name: /Uitschakelen bevestigen/i }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/changed after review.*not retried/i);
-    expect(screen.queryByRole("button", { name: /Confirm disable/i })).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/gewijzigd.*niet opnieuw geprobeerd/i);
+    expect(screen.queryByRole("button", { name: /Uitschakelen bevestigen/i })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/lifecycle"))).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
@@ -256,9 +256,9 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" hardware={hardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={onChanged} onError={vi.fn()} />);
 
-    expect(screen.getByText(/The current credential is revoked immediately/i)).toBeInTheDocument();
-    const confirmation = screen.getByLabelText(/Confirm by entering the node ID/i);
-    const rotateButton = screen.getByRole("button", { name: /Rotate node credential/i });
+    expect(screen.getByText(/De huidige credential wordt direct ingetrokken/i)).toBeInTheDocument();
+    const confirmation = screen.getByLabelText(/Bevestig door de node-ID in te voeren/i);
+    const rotateButton = screen.getByRole("button", { name: /Nodecredential roteren/i });
     expect(rotateButton).toBeDisabled();
     fireEvent.change(confirmation, { target: { value: "node-b" } });
     expect(rotateButton).toBeDisabled();
@@ -266,7 +266,7 @@ describe("HardwareWorkspace Quick Jump target", () => {
     expect(rotateButton).toBeEnabled();
     fireEvent.click(rotateButton);
 
-    expect(await screen.findByLabelText(/One-time node credential/i)).toHaveValue(credential);
+    expect(await screen.findByLabelText(/Eenmalige nodecredential/i)).toHaveValue(credential);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(onChanged).not.toHaveBeenCalled();
     const [rotationUrl, rotationInit] = fetchMock.mock.calls[0];
@@ -278,11 +278,11 @@ describe("HardwareWorkspace Quick Jump target", () => {
     expect(window.sessionStorage.getItem("node_credential")).toBeNull();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /I installed the replacement.*refresh status/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Ik heb de vervanging geïnstalleerd.*status vernieuwen/i }));
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(onChanged).toHaveBeenCalledWith(hardware);
-    expect(screen.queryByLabelText(/One-time node credential/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalige nodecredential/i)).not.toBeInTheDocument();
     expect(screen.queryByText(credential)).not.toBeInTheDocument();
   });
 
@@ -290,14 +290,14 @@ describe("HardwareWorkspace Quick Jump target", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" hardware={hardware} targetNodeId="node-a" onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText(/Confirm by entering the node ID/i), { target: { value: "node-a" } });
-    fireEvent.click(screen.getByRole("button", { name: /Rotate node credential/i }));
+    fireEvent.change(screen.getByLabelText(/Bevestig door de node-ID in te voeren/i), { target: { value: "node-a" } });
+    fireEvent.click(screen.getByRole("button", { name: /Nodecredential roteren/i }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/may have completed the rotation before the response was lost/i);
-    expect(screen.getByRole("alert")).toHaveTextContent(/check the admin audit timeline.*node status first/i);
-    expect(screen.getByRole("alert")).toHaveTextContent(/only start a new confirmed rotation when an administrator can install its replacement/i);
-    expect(screen.queryByRole("button", { name: /Rotate node credential/i })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/One-time node credential/i)).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/heeft de rotatie mogelijk voltooid voordat het antwoord verloren ging/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/audit-tijdlijn.*nodestatus/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/start dan alleen een nieuwe bevestigde rotatie wanneer een beheerder de vervanging kan installeren/i);
+    expect(screen.queryByRole("button", { name: /Nodecredential roteren/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalige nodecredential/i)).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -314,12 +314,12 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     const props = { hardware, targetNodeId: "node-a", onNavigate: vi.fn(), onChanged: vi.fn(), onError: vi.fn() };
     const view = render(<HardwareWorkspace {...props} role="admin" />);
-    fireEvent.change(screen.getByLabelText(/Confirm by entering the node ID/i), { target: { value: "node-a" } });
-    fireEvent.click(screen.getByRole("button", { name: /Rotate node credential/i }));
-    expect(await screen.findByLabelText(/One-time node credential/i)).toHaveValue(credential);
+    fireEvent.change(screen.getByLabelText(/Bevestig door de node-ID in te voeren/i), { target: { value: "node-a" } });
+    fireEvent.click(screen.getByRole("button", { name: /Nodecredential roteren/i }));
+    expect(await screen.findByLabelText(/Eenmalige nodecredential/i)).toHaveValue(credential);
 
     view.rerender(<HardwareWorkspace {...props} role="viewer" />);
-    expect(screen.queryByLabelText(/One-time node credential/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalige nodecredential/i)).not.toBeInTheDocument();
     expect(screen.queryByText(credential)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Impact controleren/i })).not.toBeInTheDocument();
   });
@@ -337,21 +337,21 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     const props = { hardware, role: "admin" as const, onNavigate: vi.fn(), onChanged: vi.fn(), onError: vi.fn() };
     const view = render(<HardwareWorkspace {...props} targetNodeId="node-a" />);
-    fireEvent.change(screen.getByLabelText(/Confirm by entering the node ID/i), { target: { value: "node-a" } });
-    fireEvent.click(screen.getByRole("button", { name: /Rotate node credential/i }));
-    expect(await screen.findByLabelText(/One-time node credential/i)).toHaveValue(credential);
+    fireEvent.change(screen.getByLabelText(/Bevestig door de node-ID in te voeren/i), { target: { value: "node-a" } });
+    fireEvent.click(screen.getByRole("button", { name: /Nodecredential roteren/i }));
+    expect(await screen.findByLabelText(/Eenmalige nodecredential/i)).toHaveValue(credential);
 
     view.rerender(<HardwareWorkspace {...props} targetNodeId="node-b" />);
     expect(screen.getByRole("heading", { name: "host-b" })).toBeInTheDocument();
-    expect(screen.queryByLabelText(/One-time node credential/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalige nodecredential/i)).not.toBeInTheDocument();
     expect(screen.queryByText(credential)).not.toBeInTheDocument();
   });
 
   it.each(["viewer", "operator"] as const)("does not offer enrollment to the %s role", (role) => {
     render(<HardwareWorkspace role={role} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
 
-    expect(screen.queryByRole("button", { name: /Enroll node/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/only administrators can enroll compute nodes/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Node inschrijven/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/alleen beheerders kunnen rekennodes inschrijven/i)).toBeInTheDocument();
   });
 
   it("clears an open one-time token if the operator role is downgraded", async () => {
@@ -365,56 +365,56 @@ describe("HardwareWorkspace Quick Jump target", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     const props = { hardware, onNavigate: vi.fn(), onChanged: vi.fn(), onError: vi.fn() };
     const view = render(<HardwareWorkspace {...props} role="admin" />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
     selectCandidateBundleImage();
-    fireEvent.click(screen.getByRole("button", { name: /Create enrollment token/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i }));
 
-    expect(await screen.findByLabelText(/One-time enrollment token/i)).toHaveTextContent(token);
+    expect(await screen.findByLabelText(/Eenmalig inschrijvingstoken/i)).toHaveTextContent(token);
     view.rerender(<HardwareWorkspace {...props} role="viewer" />);
-    expect(screen.queryByLabelText(/One-time enrollment token/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /Configure the node agent/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalig inschrijvingstoken/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /De node-agent configureren/i })).not.toBeInTheDocument();
 
     view.rerender(<HardwareWorkspace {...props} role="admin" />);
-    expect(screen.queryByRole("heading", { name: /Configure the node agent/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /De node-agent configureren/i })).not.toBeInTheDocument();
   });
 
   it("starts an admin enrollment with an explicit expiry choice", () => {
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
 
-    expect(screen.getByLabelText(/Enrollment token expires in/i)).toBeInTheDocument();
-    expect(screen.getByText(/Production eligibility is locked off for RC enrollment/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Inschrijvingstoken verloopt over/i)).toBeInTheDocument();
+    expect(screen.getByText(/Productiegeschiktheid is vergrendeld voor RC-inschrijving/i)).toBeInTheDocument();
   });
 
   it("locks node setup to the current API origin", () => {
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
-    const originInput = screen.getByLabelText(/Control plane URL/i);
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
+    const originInput = screen.getByLabelText(/ModelForge-server-URL/i);
 
     expect(originInput).toHaveValue(controlPlaneOriginForAgent());
     expect(originInput).toHaveAttribute("readonly");
-    expect(screen.getByText(/locked to the Console's current API origin/i)).toBeInTheDocument();
+    expect(screen.getByText(/vergrendeld op de huidige API-origin van de Console/i)).toBeInTheDocument();
   });
 
   it("requires a verified RC bundle manifest entry and rejects missing or mismatched identities", () => {
     const create = vi.spyOn(api, "createEnrollment");
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
 
-    const createButton = screen.getByRole("button", { name: /Create enrollment token/i });
-    const imageInput = screen.getByLabelText(/Node Agent image entry from the release manifest/i);
+    const createButton = screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i });
+    const imageInput = screen.getByLabelText(/Node Agent-imagegegevens uit het releasemanifest/i);
     expect(createButton).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/release manifest/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/releasemanifest/i);
 
     fireEvent.change(imageInput, { target: { value: JSON.stringify({ ...JSON.parse(candidateManifestEntry), tag: "modelforge-node-agent:latest" }) } });
     expect(createButton).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/exact 1.3.0-rc.1.*latest/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/exacte 1.3.0-rc.1.*latest/i);
 
     fireEvent.change(imageInput, { target: { value: JSON.stringify({ ...JSON.parse(candidateManifestEntry), rootfs_layers: [] }) } });
     expect(createButton).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/RootFS layer digests/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/RootFS-laagdigests/i);
 
     fireEvent.change(imageInput, { target: { value: candidateManifestEntry } });
     expect(createButton).toBeEnabled();
@@ -432,15 +432,15 @@ describe("HardwareWorkspace Quick Jump target", () => {
     });
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
 
     const manifestEntry = JSON.parse(candidateManifestEntry) as { labels: Record<string, string> };
     manifestEntry.labels["org.opencontainers.image.description"] = "Node agent's reviewed candidate";
-    fireEvent.change(screen.getByLabelText(/Node Agent image entry from the release manifest/i), { target: { value: JSON.stringify(manifestEntry) } });
-    fireEvent.click(screen.getByRole("button", { name: /Create enrollment token/i }));
+    fireEvent.change(screen.getByLabelText(/Node Agent-imagegegevens uit het releasemanifest/i), { target: { value: JSON.stringify(manifestEntry) } });
+    fireEvent.click(screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i }));
 
-    expect(await screen.findByLabelText(/One-time enrollment token/i)).toHaveTextContent(token);
-    const command = screen.getByLabelText(/Safe start command/i).textContent ?? "";
+    expect(await screen.findByLabelText(/Eenmalig inschrijvingstoken/i)).toHaveTextContent(token);
+    const command = screen.getByLabelText(/Veilig startcommando/i).textContent ?? "";
     expect(command).toContain("'Node agent'\\''s reviewed candidate'");
     expect(command).not.toContain("; touch");
     expect(command).not.toContain(token);
@@ -456,14 +456,14 @@ describe("HardwareWorkspace Quick Jump target", () => {
     });
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
-    fireEvent.click(screen.getByLabelText(/Registry image pinned by digest/i));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
+    fireEvent.click(screen.getByLabelText(/Registry-image vastgepind op digest/i));
 
-    const createButton = screen.getByRole("button", { name: /Create enrollment token/i });
-    const imageInput = screen.getByLabelText(/Exact Node Agent registry image digest/i);
+    const createButton = screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i });
+    const imageInput = screen.getByLabelText(/Exacte digest van het Node Agent-registry-image/i);
     fireEvent.change(imageInput, { target: { value: "registry.example.net/team/modelforge-node-agent:latest" } });
     expect(createButton).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/64 lowercase hex.*floating tags/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/64 kleine hex-tekens.*zwevende tags/i);
 
     const digestReference = `registry.example.net/team/modelforge-node-agent@sha256:${"c".repeat(64)}`;
     fireEvent.change(imageInput, { target: { value: digestReference } });
@@ -471,8 +471,8 @@ describe("HardwareWorkspace Quick Jump target", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(createButton);
 
-    expect(await screen.findByLabelText(/One-time enrollment token/i)).toHaveTextContent(token);
-    const command = screen.getByLabelText(/Safe start command/i).textContent ?? "";
+    expect(await screen.findByLabelText(/Eenmalig inschrijvingstoken/i)).toHaveTextContent(token);
+    const command = screen.getByLabelText(/Veilig startcommando/i).textContent ?? "";
     expect(command).toContain(`docker pull '${digestReference}'`);
     expect(command).toContain("RepoDigests");
     expect(command).toContain("config --images");
@@ -494,21 +494,21 @@ describe("HardwareWorkspace Quick Jump target", () => {
     });
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
 
     selectCandidateBundleImage();
-    fireEvent.change(screen.getByLabelText(/Display name/i), { target: { value: "RC canary node" } });
-    fireEvent.change(screen.getByLabelText(/Enrollment token expires in/i), { target: { value: "3600" } });
-    fireEvent.click(screen.getByRole("button", { name: /Create enrollment token/i }));
+    fireEvent.change(screen.getByLabelText(/Weergavenaam/i), { target: { value: "RC canary node" } });
+    fireEvent.change(screen.getByLabelText(/Inschrijvingstoken verloopt over/i), { target: { value: "3600" } });
+    fireEvent.click(screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i }));
 
-    expect(await screen.findByLabelText(/One-time enrollment token/i)).toHaveTextContent(token);
+    expect(await screen.findByLabelText(/Eenmalig inschrijvingstoken/i)).toHaveTextContent(token);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       display_name: "RC canary node",
       expires_in_seconds: 3600,
       production_eligible: false,
       lab_eligible: true,
     }), "modelforge:in-memory-operator-session");
-    const command = screen.getByLabelText(/Safe start command/i).textContent ?? "";
+    const command = screen.getByLabelText(/Veilig startcommando/i).textContent ?? "";
     expect(command).toContain(controlPlaneOriginForAgent());
     expect(command).toContain(candidateImage);
     expect(command).toContain(JSON.stringify(candidateLayers));
@@ -526,8 +526,8 @@ describe("HardwareWorkspace Quick Jump target", () => {
     expect(command).not.toContain("docker pull");
     expect(command).not.toContain(candidateBuildHostImageId);
     expect(command).not.toContain("--build");
-    expect(screen.getByLabelText(/Non-secret node configuration/i).textContent).toContain(controlPlaneOriginForAgent());
-    expect(screen.getByLabelText(/Non-secret node configuration/i).textContent).toContain(`MODELFORGE_NODE_AGENT_IMAGE=${candidateImage}`);
+    expect(screen.getByLabelText(/Niet-geheime nodeconfiguratie/i).textContent).toContain(controlPlaneOriginForAgent());
+    expect(screen.getByLabelText(/Niet-geheime nodeconfiguratie/i).textContent).toContain(`MODELFORGE_NODE_AGENT_IMAGE=${candidateImage}`);
     expect(command).toContain("set +x");
     expect(command).toContain("set -eu");
     expect(command).toContain("chmod 600");
@@ -555,15 +555,15 @@ describe("HardwareWorkspace Quick Jump target", () => {
     const revoke = vi.spyOn(api, "revokeEnrollment").mockResolvedValue({});
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
     selectCandidateBundleImage();
-    fireEvent.click(screen.getByRole("button", { name: /Create enrollment token/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i }));
 
-    expect(await screen.findByLabelText(/One-time enrollment token/i)).toHaveTextContent(token);
-    fireEvent.click(screen.getByRole("button", { name: /Revoke unused token/i }));
+    expect(await screen.findByLabelText(/Eenmalig inschrijvingstoken/i)).toHaveTextContent(token);
+    fireEvent.click(screen.getByRole("button", { name: /Ongebruikt token intrekken/i }));
 
-    expect(await screen.findByText(/This token was revoked/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/One-time enrollment token/i)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Dit token is ingetrokken/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalig inschrijvingstoken/i)).not.toBeInTheDocument();
     expect(revoke).toHaveBeenCalledWith("enrollment-revoke", "modelforge:in-memory-operator-session");
   });
 
@@ -578,18 +578,18 @@ describe("HardwareWorkspace Quick Jump target", () => {
     });
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
     selectCandidateBundleImage();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Create enrollment token/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i }));
     });
 
-    expect(screen.getByLabelText(/One-time enrollment token/i)).toHaveTextContent(token);
+    expect(screen.getByLabelText(/Eenmalig inschrijvingstoken/i)).toHaveTextContent(token);
     await act(async () => {
       vi.advanceTimersByTime(1_001);
     });
-    expect(screen.queryByLabelText(/One-time enrollment token/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Token expired/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Eenmalig inschrijvingstoken/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Token verlopen/i)).toBeInTheDocument();
     vi.useRealTimers();
   });
 
@@ -668,38 +668,38 @@ describe("HardwareWorkspace Quick Jump target", () => {
     });
     setOperatorCredential("admin-session", Date.now() + 60_000);
     render(<HardwareWorkspace role="admin" supportedProtocolVersions={[1]} hardware={hardware} onNavigate={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Enroll node/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Node inschrijven/i }));
     selectCandidateBundleImage();
-    fireEvent.click(screen.getByRole("button", { name: /Create enrollment token/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Inschrijvingstoken aanmaken/i }));
 
-    expect(await screen.findByLabelText(/One-time enrollment token/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/UNKNOWN.*enrolled node ID/i)).toHaveLength(5);
-    fireEvent.click(screen.getByRole("button", { name: /Check node readiness/i }));
-    expect(await screen.findByText(/Waiting for the agent to use this token/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/UNKNOWN.*enrolled node ID/i)).toHaveLength(5);
+    expect(await screen.findByLabelText(/Eenmalig inschrijvingstoken/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Onbekend.*node-ID van de inschrijving/i)).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: /Gereedheid van node controleren/i }));
+    expect(await screen.findByText(/Wachten tot de agent dit token gebruikt/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Onbekend.*node-ID van de inschrijving/i)).toHaveLength(5);
 
-    fireEvent.click(screen.getByRole("button", { name: /Check node readiness/i }));
-    expect(await screen.findByText(/Node node-b is not in the hardware inventory yet/i)).toBeInTheDocument();
-    expect(screen.queryByText("Node is ready", { exact: true })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Gereedheid van node controleren/i }));
+    expect(await screen.findByText(/Node node-b staat nog niet in de hardware-inventaris/i)).toBeInTheDocument();
+    expect(screen.queryByText("Node is klaar", { exact: true })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Check node readiness/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Gereedheid van node controleren/i }));
     expect(await screen.findByText(/Heartbeat is online/i)).toBeInTheDocument();
-    expect(screen.getByText("Node is not ready", { exact: true })).toBeInTheDocument();
-    expect(screen.getByText(/No node inventory report has been received yet/i)).toBeInTheDocument();
-    expect(screen.getByText(/No telemetry report has been received yet/i)).toBeInTheDocument();
+    expect(screen.getByText("Node is niet klaar", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/Er is nog geen inventarisrapport van de node ontvangen/i)).toBeInTheDocument();
+    expect(screen.getByText(/Er is nog geen telemetrierapport ontvangen/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Check node readiness/i }));
-    expect(await screen.findByText(/protocol 99 is unsupported/i)).toBeInTheDocument();
-    expect(screen.getByText("Node is not ready", { exact: true })).toBeInTheDocument();
-    expect(screen.getByText(/Heartbeat age unknown.*protocol mismatch/i)).toBeInTheDocument();
-    expect(screen.getByText(/Inventory is stale: age 10m 1s/i)).toBeInTheDocument();
-    expect(screen.getByText(/Agent health is incompatible/i)).toBeInTheDocument();
-    expect(screen.getByText(/Telemetry is stale: telemetry age 1m 31s/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Gereedheid van node controleren/i }));
+    expect(await screen.findByText(/protocol 99 wordt niet ondersteund/i)).toBeInTheDocument();
+    expect(screen.getByText("Node is niet klaar", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/heartbeat-leeftijd onbekend.*protocol mismatch/i)).toBeInTheDocument();
+    expect(screen.getByText(/Inventaris is verouderd: leeftijd 10m 1s/i)).toBeInTheDocument();
+    expect(screen.getByText(/Agentgezondheid is incompatibel/i)).toBeInTheDocument();
+    expect(screen.getByText(/Telemetrie is verouderd: telemetrieleeftijd 1m 31s/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Check node readiness/i }));
-    expect(await screen.findByText("Node is ready", { exact: true })).toBeInTheDocument();
-    expect(screen.getByText(/telemetry age: 2s/i)).toBeInTheDocument();
-    const cleanupCommand = screen.getByLabelText(/Clear enrollment secret from node container/i).textContent ?? "";
+    fireEvent.click(screen.getByRole("button", { name: /Gereedheid van node controleren/i }));
+    expect(await screen.findByText("Node is klaar", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/telemetrieleeftijd: 2s/i)).toBeInTheDocument();
+    const cleanupCommand = screen.getByLabelText(/Inschrijvingsgeheim wissen uit nodecontainer/i).textContent ?? "";
     expect(cleanupCommand).toContain(controlPlaneOriginForAgent());
     expect(cleanupCommand).toContain("grep -Eq");
     expect(cleanupCommand).toContain(candidateImage);
@@ -717,8 +717,8 @@ describe("HardwareWorkspace Quick Jump target", () => {
     expect(cleanupCommand).toContain("--no-build --pull never --force-recreate node-agent");
     expect(cleanupCommand).not.toContain("--build");
 
-    fireEvent.click(screen.getByRole("button", { name: /Check node readiness/i }));
-    expect(await screen.findByText("Node is not ready", { exact: true })).toBeInTheDocument();
-    expect(screen.getByText(/The node is disabled/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Gereedheid van node controleren/i }));
+    expect(await screen.findByText("Node is niet klaar", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/De node is uitgeschakeld/i)).toBeInTheDocument();
   });
 });

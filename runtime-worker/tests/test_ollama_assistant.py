@@ -113,7 +113,7 @@ def test_output_has_no_reasoning_and_has_usage(
     adapter.profile = profile()
     adapter.profile["launch_parameters"].update(parameters)
     adapter.model = object()
-    monkeypatch.setattr(adapter, "_assert_identity", lambda: None)
+    monkeypatch.setattr(adapter, "_assert_identity", lambda **_: None)
     monkeypatch.setattr(adapter, "_sample", lambda: {"used_vram_bytes": 123})
     sent = []
 
@@ -299,17 +299,19 @@ def _shared_ollama(
 ) -> list:
     """A shared Ollama with another application's model; records the requests the adapter sends."""
     sent: list = []
+    timeouts = adapter.generate_timeouts = []  # type: ignore[attr-defined]
     monkeypatch.setattr(adapter, "_verify_manifest", lambda path, selected: None)
-    monkeypatch.setattr(adapter, "_assert_identity", lambda: None)
+    monkeypatch.setattr(adapter, "_assert_identity", lambda **_: None)
     monkeypatch.setattr(
         "modelforge_runtime_worker.ollama_assistant.gpu_sample",
         lambda: {"gpu_uuid": "GPU-test", "used_vram_bytes": 12000},
     )
     own = {"name": "gpt-oss:20b", "digest": "a" * 64, "size": 2000, "size_vram": 2000}
 
-    def request(path: str, payload: dict | None = None) -> dict:
+    def request(path: str, payload: dict | None = None, timeout: float = 55) -> dict:
         if path == "/api/generate":
             sent.append(payload)
+            timeouts.append(timeout)
             if payload and payload.get("keep_alive") == 0:
                 resident[:] = [item for item in resident if item["name"] != own["name"]]
             elif all(item["name"] != own["name"] for item in resident):
@@ -337,6 +339,22 @@ def test_shared_ollama_loads_beside_other_models_with_bounded_keep_alive(
     assert sent[0]["keep_alive"] == OLLAMA_KEEP_ALIVE
     assert OLLAMA_KEEP_ALIVE != -1
     assert adapter.loaded["process_used_vram_bytes"] == 2000
+
+
+def test_loading_the_alias_may_outlast_the_ordinary_request_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A 12B model loads cold in more than 55 s; the load gets its own bound below the 120 s
+    non-chat job lease, while unload keeps the ordinary request bound."""
+    from modelforge_runtime_worker.ollama_assistant import OLLAMA_LOAD_TIMEOUT_SECONDS
+
+    adapter = OllamaAssistantAdapter()
+    _shared_ollama(monkeypatch, adapter, [OTHER_APPLICATION_MODEL])
+    adapter.start(tmp_path, profile())
+    adapter.stop()
+    adapter.unload()
+    assert adapter.generate_timeouts == [OLLAMA_LOAD_TIMEOUT_SECONDS, 55]  # type: ignore[attr-defined]
+    assert 55 < OLLAMA_LOAD_TIMEOUT_SECONDS < 330
 
 
 def test_shared_ollama_refuses_an_approved_alias_that_is_already_resident(
@@ -379,3 +397,87 @@ def test_unload_after_ollama_dropped_the_alias_does_not_reload_it(
     assert sent == []
     assert resident == [OTHER_APPLICATION_MODEL]
     assert adapter._owns_residency is False and adapter.model is None
+
+
+@pytest.mark.parametrize("suffix", [":approved", "-fast:approved", "-general2:approved"])
+def test_worker_accepts_the_digest_alias_with_an_optional_label(suffix: str) -> None:
+    selected = profile()
+    selected["launch_parameters"]["ollama_model"] = "modelforge-" + "a" * 64 + suffix
+    OllamaAssistantAdapter().inspect_support({
+        "runtime_profile": selected, "runtime_environment": {"runtime_version": "0.13.0"},
+    })
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "modelforge-" + "b" * 64 + ":approved",
+        "modelforge-" + "a" * 64 + "-Fast:approved",
+        "modelforge-" + "a" * 64 + "-1fast:approved",
+        "modelforge-" + "a" * 64 + "-fast:latest",
+        "modelforge-" + "a" * 64 + "--fast:approved",
+        "modelforge-" + "a" * 64 + "-" + "f" * 25 + ":approved",
+        "qwen3.5:4b",
+    ],
+)
+def test_worker_rejects_aliases_outside_the_digest_pattern(alias: str) -> None:
+    selected = profile()
+    selected["launch_parameters"]["ollama_model"] = alias
+    with pytest.raises(ProbeFailure) as raised:
+        OllamaAssistantAdapter().inspect_support({
+            "runtime_profile": selected, "runtime_environment": {"runtime_version": "0.13.0"},
+        })
+    assert raised.value.code == "RUNTIME_INCOMPATIBLE"
+
+
+@pytest.mark.parametrize("own_resident", [False, True])
+def test_a_deployment_approved_on_an_older_ollama_can_still_be_released(
+    monkeypatch: pytest.MonkeyPatch, own_resident: bool
+) -> None:
+    """After an Ollama upgrade the old version check made every unload fail, so a failed residency
+    could never return to cold. Releasing skips the version check; loading still requires it."""
+    adapter = OllamaAssistantAdapter()
+    adapter.expected_version = "0.40.8"
+    own = {"name": "gpt-oss:20b", "digest": "a" * 64, "size": 2000, "size_vram": 2000}
+    resident = [OTHER_APPLICATION_MODEL, own] if own_resident else [OTHER_APPLICATION_MODEL]
+    sent: list = []
+
+    def request(path: str, payload: dict | None = None, timeout: float = 55) -> dict:
+        if path == "/api/version":
+            return {"version": "0.40.24"}
+        if path == "/api/generate":
+            sent.append(payload)
+            if payload and payload.get("keep_alive") == 0:
+                resident[:] = [item for item in resident if item["name"] != own["name"]]
+            return {}
+        return {"models": list(resident)}
+
+    monkeypatch.setattr(adapter, "_request", request)
+    adapter.cleanup_failed_probe(profile())
+    assert [payload["keep_alive"] for payload in sent] == ([0] if own_resident else [])
+    assert resident == [OTHER_APPLICATION_MODEL]
+
+    with pytest.raises(ProbeFailure) as raised:
+        adapter._assert_identity()
+    assert raised.value.code == "RUNTIME_IDENTITY_CHANGED"
+
+
+def test_release_never_unloads_a_same_named_alias_with_another_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = OllamaAssistantAdapter()
+    adapter.expected_version = "0.40.8"
+    foreign = {"name": "gpt-oss:20b", "digest": "e" * 64, "size": 2000, "size_vram": 2000}
+    sent: list = []
+
+    def request(path: str, payload: dict | None = None, timeout: float = 55) -> dict:
+        if path == "/api/generate":
+            sent.append(payload)
+            return {}
+        return {"models": [foreign]}
+
+    monkeypatch.setattr(adapter, "_request", request)
+    with pytest.raises(ProbeFailure) as raised:
+        adapter.cleanup_failed_probe(profile())
+    assert raised.value.code == "MODEL_IDENTITY_CHANGED"
+    assert sent == []

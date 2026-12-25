@@ -91,7 +91,7 @@
   border-radius: var(--r-md);
   background: var(--n-02);
 }
-.simple-summary-row span { color: var(--text-faint); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
+.simple-summary-row span { color: var(--text-faint); font-size: 12px;  font-weight: 700; }
 .simple-summary-row strong { font-size: 25px; line-height: 1.2; }
 .simple-summary-row small { color: var(--text-muted); }
 
@@ -135,7 +135,7 @@
   display: flex; align-items: center; gap: var(--s-3);
   min-height: 100px;
   padding: var(--s-4);
-  border: 1px dashed var(--line);
+  border: 0;
   border-radius: var(--r-lg);
   color: var(--text-muted);
 }
@@ -185,7 +185,7 @@
 .technical-details > :not(summary) { margin: var(--s-3); }
 .simple-tech-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0 !important; background: var(--line-subtle); }
 .simple-tech-grid > div { padding: var(--s-3); background: var(--n-01); min-width: 0; }
-.simple-tech-grid dt { color: var(--text-faint); font-size: 9px; text-transform: uppercase; letter-spacing: .07em; }
+.simple-tech-grid dt { color: var(--text-faint); font-size: 12px;  }
 .simple-tech-grid dd { margin: var(--s-1) 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .simple-explanation { padding: var(--s-4); border-left: 3px solid var(--info); border-radius: 0 var(--r-md) var(--r-md) 0; background: var(--info-surface); color: var(--text-secondary); }
 .simple-success { padding: var(--s-3); border: 1px solid var(--ok-border); border-radius: var(--r-md); background: var(--ok-surface); color: var(--ok); }
@@ -210,9 +210,6 @@
 .nav-group:last-child .nav-group-label::after { content: " · alleen indien nodig"; text-transform: none; letter-spacing: normal; font-weight: 500; }
 
 /* Reduce permanent session noise; detailed expiry remains present but visually secondary. */
-.operator-session-summary { background: var(--n-01); color: var(--text-muted); }
-.operator-session-summary span:first-child { color: var(--text-secondary); }
-.operator-session-summary span:not(:first-child) { font-size: .72rem; color: var(--text-faint); }
 
 @media (max-width: 1050px) {
   .simple-summary-row { grid-template-columns: repeat(2, 1fr); }

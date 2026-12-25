@@ -50,7 +50,7 @@ describe("begrijpelijk projectmodelbeheer", () => {
     render(<ProjectsWorkspace role="viewer" />);
 
     expect(await screen.findByRole("heading", { name: "ExampleRAG" })).toBeInTheDocument();
-    const modelSection = screen.getByRole("region", { name: "Models serving this project" });
+    const modelSection = screen.getByRole("region", { name: "Modellen die dit project bedienen" });
     expect(within(modelSection).getByText("Tekst zoeken")).toBeInTheDocument();
     expect(within(modelSection).getByRole("heading", { name: "BAAI bge-m3" })).toBeInTheDocument();
     expect(modelSection).toHaveTextContent("Zet tekst om in betekenisvolle vectoren voor zoeken en RAG.");

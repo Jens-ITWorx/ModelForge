@@ -28,3 +28,15 @@ def test_cli_reports_typed_preflight_failure_with_exit_three(monkeypatch) -> Non
         main_module.main()
 
     assert caught.value.code == 3
+
+
+def test_routine_http_requests_are_not_logged(monkeypatch) -> None:
+    import logging
+
+    async def done(*, preflight_only: bool = False) -> None:
+        return None
+
+    monkeypatch.setattr(main_module, "run_agent", done)
+    monkeypatch.setattr(sys, "argv", ["modelforge-node-agent"])
+    main_module.main()
+    assert logging.getLogger("httpx").getEffectiveLevel() == logging.WARNING

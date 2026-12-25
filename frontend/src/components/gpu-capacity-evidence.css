@@ -1,0 +1,26 @@
+/* Only the physical measurement uses a meter. Planner categories are not portions of it. */
+.gpu-capacity-evidence { display: grid; gap: var(--s-2); min-width: 0; }
+.gpu-capacity-evidence h3 { margin: 0 0 var(--s-1); font-size: var(--t-sm); }
+.gpu-evidence-line, .gpu-dry-run {
+  min-width: 0; display: grid; gap: var(--s-2); padding: var(--s-3);
+  border: 1px solid var(--line-subtle); border-radius: var(--r-md); background: var(--n-02);
+  overflow-wrap: anywhere;
+}
+.gpu-evidence-line header { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
+.gpu-evidence-line header svg { color: var(--accent); flex: 0 0 auto; }
+.gpu-evidence-line header small { color: var(--text-muted); }
+.gpu-evidence-line dl, .gpu-dry-run dl {
+  margin: 0; display: grid; gap: var(--s-2);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+}
+.gpu-evidence-line dl div, .gpu-dry-run dl div { min-width: 0; }
+.gpu-evidence-line dt, .gpu-dry-run dt { color: var(--text-muted); font-size: var(--t-xs); }
+.gpu-evidence-line dd, .gpu-dry-run dd { margin: 0; font-variant-numeric: tabular-nums; }
+.gpu-evidence-line p, .gpu-dry-run p, .gpu-dry-run ul { margin: 0; color: var(--text-muted); font-size: var(--t-xs); }
+.gpu-dry-run ul { padding-inline-start: var(--s-4); }
+.gpu-measured-meter { height: 7px; overflow: hidden; border-radius: var(--r-full); background: var(--n-05); }
+.gpu-measured-meter span { display: block; height: 100%; background: var(--accent); }
+.gpu-evidence-planning { border-inline-start: 2px solid var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .gpu-measured-meter span { transition: width 180ms ease-out; }
+}

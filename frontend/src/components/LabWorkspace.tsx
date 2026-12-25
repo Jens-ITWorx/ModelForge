@@ -8,15 +8,15 @@ import { BenchmarkWorkspace } from "./BenchmarkWorkspace";
 
 type LabView = "preflight" | "execution" | "benchmarks";
 const tabs: TabDescriptor<LabView>[] = [
-  { key: "preflight", label: "Request preflight" },
-  { key: "execution", label: "Operator execution" },
-  { key: "benchmarks", label: "Performance benchmarks" },
+  { key: "preflight", label: "Voorcontrole aanvraag" },
+  { key: "execution", label: "Uitvoering door operator" },
+  { key: "benchmarks", label: "Prestatiebenchmarks" },
 ];
 
 export function LabWorkspace({ role = "viewer" }: { role?: OperatorIdentity["role"] }) {
   const [view, setView] = useState<LabView>("preflight");
   return <div className="lab-workspace">
-    <TabList idPrefix="lab" label="Model Lab views" className="lab-tabs" tabs={tabs} active={view} onSelect={setView} />
+    <TabList idPrefix="lab" label="Model Lab-weergaven" className="lab-tabs" tabs={tabs} active={view} onSelect={setView} />
     <TabPanel idPrefix="lab" active={view} className="lab-tabpanel">
       <div hidden={view !== "preflight"}><LabPreflightWorkspace role={role} /></div>
       <div hidden={view !== "execution"}><LabExecutionWorkspace role={role} active={view === "execution"} /></div>

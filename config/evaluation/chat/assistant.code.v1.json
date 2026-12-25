@@ -1,0 +1,71 @@
+{
+  "capability": "assistant.code@1",
+  "cases": [
+    {
+      "id": "python-function",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Schrijf een Python-functie die een lijst van gehele getallen dedupliceert met behoud van volgorde. Geef alleen de code."
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "explain-bug",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Wat is er mis met deze code en hoe los je het op?\n\ndef add(item, items=[]):\n    items.append(item)\n    return items"
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "shell-one-liner",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Geef één shell-commando dat alle .log-bestanden ouder dan 7 dagen in /var/log/app verwijdert, met een korte uitleg."
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "tool-call-read-file",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Gebruik de beschikbare functie wanneer die de vraag beantwoordt."
+        },
+        {
+          "role": "user",
+          "content": "Lees het bestand src/main.py en vertel wat het doet."
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "description": "Leest een tekstbestand uit de werkmap.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Relatief pad van het bestand"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        }
+      ],
+      "expect_tool_call": true,
+      "max_latency_ms": 120000
+    }
+  ]
+}

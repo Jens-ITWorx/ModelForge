@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     api_port: int = 8000
     database_url: str = "postgresql+psycopg://modelforge_runtime@localhost:5432/modelforge"
     migration_database_url: SecretStr | None = None
+    # SQLAlchemy QueuePool for the API's engine (SQLAlchemy's own defaults). A waiting gateway
+    # request holds no connection while it sleeps, so these bound concurrent database work only.
+    database_pool_size: int = Field(default=5, ge=1, le=100)
+    database_max_overflow: int = Field(default=10, ge=0, le=100)
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:3000"
     log_level: str = "INFO"
@@ -195,6 +199,9 @@ class Settings(BaseSettings):
         le=16_777_216,
     )
     gateway_request_timeout_seconds: int = Field(default=45, ge=5, le=900)
+    # Chat capabilities from the catalog: a cold load from disk (77 s measured for gemma4:12b)
+    # plus generation must fit, so chat gets its own, longer deadline.
+    gateway_chat_request_timeout_seconds: int = Field(default=420, ge=30, le=900)
     gateway_queue_timeout_seconds: int = Field(default=30, ge=1, le=900)
     serving_job_lease_seconds: int = Field(default=120, ge=30, le=900)
     serving_payload_ttl_seconds: int = Field(default=120, ge=30, le=3600)

@@ -43,15 +43,15 @@ describe("Self Check panel", () => {
     render(<SelfCheckPanel token={token} />);
 
     expect(request).not.toHaveBeenCalled();
-    expect(screen.getByText(/has not been run/i)).toBeInTheDocument();
-    const runButton = screen.getByRole("button", { name: "Run self-check" });
+    expect(screen.getByText(/nog niet uitgevoerd/i)).toBeInTheDocument();
+    const runButton = screen.getByRole("button", { name: "Zelftest uitvoeren" });
     runButton.focus();
     fireEvent.click(runButton);
 
     expect(await screen.findByText("DEGRADED")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run again" })).toHaveFocus();
-    expect(screen.getByText(/OVERALL · READ ONLY/i)).toBeInTheDocument();
-    const summary = screen.getByRole("region", { name: "Self Check summary" });
+    expect(screen.getByRole("button", { name: "Opnieuw uitvoeren" })).toHaveFocus();
+    expect(screen.getByText(/TOTAAL · Alleen lezen/i)).toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "Samenvatting zelftest" });
     expect(within(summary).getByText("4")).toBeInTheDocument();
     expect(within(summary).getByText("3")).toBeInTheDocument();
     expect(screen.getByText("PostgreSQL and schema")).toBeInTheDocument();
@@ -60,20 +60,20 @@ describe("Self Check panel", () => {
     for (const label of ["API identity", "Redis", "Authoritative manifests", "Storage roots", "Scheduler inputs", "Stable deployments", "Verified backup freshness", "Operator credential metadata", "Production configuration", "Release identity"]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
-    expect(screen.getAllByText("NEXT ACTION")).toHaveLength(report.checks.length);
+    expect(screen.getAllByText("Volgende actie")).toHaveLength(report.checks.length);
     const backupCheck = screen.getByText("Backup freshness unavailable").closest("article");
     expect(backupCheck).not.toBeNull();
-    expect(within(backupCheck!).getByText("UNKNOWN")).toBeInTheDocument();
+    expect(within(backupCheck!).getByText("Onbekend")).toBeInTheDocument();
     expect(within(backupCheck!).getByText("VERIFY BACKUP PAYLOAD")).toBeInTheDocument();
     expect(within(backupCheck!).getByText(/latest verified backup and its retained payload/i)).toBeInTheDocument();
-    expect(screen.getByText(/No repair action or write probe is performed/i)).toBeInTheDocument();
-    expect(screen.getByText(/Node freshness reflects stored heartbeat data/i)).toBeInTheDocument();
-    expect(screen.getByText(/scheduler check reviews policy and accelerator inputs; it does not test actual placement/i)).toBeInTheDocument();
-    expect(screen.getByText(/Backup status uses metadata; payload hashes are not rechecked/i)).toBeInTheDocument();
-    expect(screen.getByText(/Storage roots are not write-probed/i)).toBeInTheDocument();
-    expect(screen.getByText(/Credential checks inspect metadata and cannot establish token validity/i)).toBeInTheDocument();
-    expect(screen.getByText(/UNKNOWN is not PASS/i)).toBeInTheDocument();
-    fireEvent.click(screen.getAllByText("Evidence")[0]);
+    expect(screen.getByText(/Er wordt geen herstelactie of schrijfprobe uitgevoerd/i)).toBeInTheDocument();
+    expect(screen.getByText(/De actualiteit van rekennodes weerspiegelt opgeslagen heartbeatgegevens/i)).toBeInTheDocument();
+    expect(screen.getByText(/schedulercontrole beoordeelt beleid en acceleratorinvoer; ze test de feitelijke plaatsing niet/i)).toBeInTheDocument();
+    expect(screen.getByText(/De back-upstatus gebruikt metadata; payloadhashes worden niet opnieuw gecontroleerd/i)).toBeInTheDocument();
+    expect(screen.getByText(/Opslagroots worden niet met een schrijfprobe getest/i)).toBeInTheDocument();
+    expect(screen.getByText(/Controles van toegangsgegevens bekijken metadata en kunnen de geldigheid van een token niet vaststellen/i)).toBeInTheDocument();
+    expect(screen.getByText(/Onbekend is niet In orde/i)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByText("Bewijs")[0]);
     expect(screen.getByText(/20260830_0024/)).toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain(token);
     expect(request).toHaveBeenCalledTimes(1);
@@ -88,15 +88,15 @@ describe("Self Check panel", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { resolveRequest = resolve; })));
     render(<SelfCheckPanel token="operator-test" />);
 
-    const button = screen.getByRole("button", { name: "Run self-check" });
+    const button = screen.getByRole("button", { name: "Zelftest uitvoeren" });
     button.focus();
     fireEvent.click(button);
 
-    expect(screen.getByRole("status")).toHaveTextContent(/Collecting bounded read-only diagnostics/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/Begrensde diagnose \(alleen lezen\) verzamelen/i);
     expect(button).toBeDisabled();
     await act(async () => { resolveRequest?.(new Response(JSON.stringify(report), { status: 200 })); });
     expect(await screen.findByText("DEGRADED")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run again" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Opnieuw uitvoeren" })).toHaveFocus();
   });
 
   it("does not run without an operator credential", () => {
@@ -104,7 +104,7 @@ describe("Self Check panel", () => {
     vi.stubGlobal("fetch", request);
     render(<SelfCheckPanel token="" />);
 
-    expect(screen.getByRole("button", { name: "Run self-check" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Zelftest uitvoeren" })).toBeDisabled();
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -117,12 +117,12 @@ describe("Self Check panel", () => {
     )));
     render(<SelfCheckPanel token="operator-test" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Run self-check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zelftest uitvoeren" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("DB unavailable"));
     expect(screen.queryByText("HEALTHY")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run self-check" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Zelftest uitvoeren" })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Run self-check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zelftest uitvoeren" }));
     expect(await screen.findByText("DEGRADED")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });

@@ -2,9 +2,19 @@ import { SelectedModelReplacementPanel } from "./SelectedModelReplacementPanel";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, operatorSessionDeadline, operatorSessionVersion } from "../lib/api";
 import type { CapabilityDeployment, CapabilityExperiment, EvaluationSuite, ProjectWorkspaceData, SelectedComparison, SelectedComparisonCreate } from "../types";
+import { formatDecimal, formatDateTime } from "../lib/format";
 
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted"]);
-const message = (error: unknown) => error instanceof Error ? error.message : "Comparison request failed.";
+const message = (error: unknown) => error instanceof Error ? error.message : "Vergelijkingsaanvraag mislukt.";
+const STATUS_LABELS: Record<string, string> = {
+  queued: "In wachtrij", pending: "In afwachting", claimed: "Opgepakt", running: "Bezig", completed: "Klaar", failed: "Mislukt",
+  cancelled: "Geannuleerd", cancel_requested: "Annulering aangevraagd", interrupted: "Onderbroken",
+};
+const OUTCOME_LABELS: Record<string, string> = {
+  eligible: "geschikt", not_eligible: "niet geschikt", comparable: "vergelijkbaar", not_comparable: "niet vergelijkbaar",
+};
+const comparisonStatusLabel = (value: string) => STATUS_LABELS[value] ?? value.replaceAll("_", " ");
+const comparisonOutcomeLabel = (value: string) => OUTCOME_LABELS[value] ?? value.replaceAll("_", " ");
 const blank = { consumer: "", suite: "", route: "", currentIndex: "", candidateIndex: "", corpus: "", retrieval: "" };
 function requestKey(): string {
   // randomUUID requires a secure context; the supported private HTTP console still has getRandomValues.
@@ -91,45 +101,45 @@ function ComparisonPanel({ project, role }: { project: ProjectWorkspaceData; rol
       current_deployment_id: stable.id, candidate_deployment_id: route.capability_deployment_id, candidate_route_id: route.id,
       current_index_ref: form.currentIndex.trim(), candidate_index_ref: form.candidateIndex.trim(), corpus_sha256: form.corpus,
       retrieval_config_sha256: form.retrieval, idempotency_key: retryKey.current };
-    void run(async () => { await api.createSelectedComparison(body); retryKey.current = null; }, "Comparison intent saved. The designated connected consumer must claim it before execution starts.");
+    void run(async () => { await api.createSelectedComparison(body); retryKey.current = null; }, "Vergelijkingsintentie opgeslagen. De aangewezen verbonden consument moet ze oppikken voordat de uitvoering start.");
   }
-  return <section className="panel onboarding-panel" aria-label="Selected model comparisons">
-    <h2>Compare one replacement</h2>
-    <p>Use this project's small reviewed suite to compare its current model with one prepared candidate. Saving an intent waits for the designated connected consumer; it does not start execution, download or promote a model.</p>
+  return <section className="panel onboarding-panel" aria-label="Vergelijkingen van het gekozen model">
+    <h2>Eén vervanging vergelijken</h2>
+    <p>Gebruik de kleine, beoordeelde testset van dit project om het huidige model te vergelijken met één voorbereide kandidaat. Een opgeslagen intentie wacht op de aangewezen verbonden consument; ze start geen uitvoering en downloadt of promoveert geen model.</p>
     {error ? <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
-    {loading ? <p role="status">Loading comparison choices…</p> : null}
-    <label>Comparison capability<select value={bindingId} disabled={busy} onChange={(event) => selectBinding(event.target.value)}><option value="">Choose an embedding requirement</option>{bindings.map((item) => <option key={item.id} value={item.id}>{item.capability} · {item.channel}</option>)}</select></label>
-    {!bindings.length ? <p>No active embedding requirement is available for this project.</p> : null}
+    {loading ? <p role="status">Keuzes voor de vergelijking laden…</p> : null}
+    <label>Vergelijkingscapaciteit<select value={bindingId} disabled={busy} onChange={(event) => selectBinding(event.target.value)}><option value="">Kies een embeddingvereiste</option>{bindings.map((item) => <option key={item.id} value={item.id}>{item.capability} · {item.channel}</option>)}</select></label>
+    {!bindings.length ? <p>Dit project heeft geen actieve embeddingvereiste.</p> : null}
     {binding ? <>
-      <p>Current serving target: {stable ? `${stable.capability}@${stable.contract_version} · deployment ${stable.id}` : "No current stable deployment is available."}</p>
-      {canWrite ? <form className="onboarding-form" onSubmit={create}><fieldset disabled={busy || loading}><legend>Explicit comparison inputs</legend>
-        <label>Designated project consumer<select required value={form.consumer} onChange={(event) => edit("consumer", event.target.value)}><option value="">Choose a connected client</option>{clients.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label>Project evaluation suite<select required value={form.suite} onChange={(event) => edit("suite", event.target.value)}><option value="">Choose a reviewed suite</option>{suites.map((item) => <option key={item.id} value={item.latest_revision_id}>{item.name} · {item.latest_revision} · {item.case_count} cases</option>)}</select></label>
-        <label>Candidate experiment<select required value={form.route} onChange={(event) => edit("route", event.target.value)}><option value="">Choose an active candidate</option>{candidates.map((item) => <option key={item.id} value={item.id}>{item.route_key} · {item.purpose}</option>)}</select></label>
-        <p>Index references identify the current and candidate retrieval indexes maintained by your project. SHA-256 values identify its exact corpus and retrieval configuration; obtain them from the consumer, not from model names.</p>
-        <label>Current index reference<input required maxLength={512} value={form.currentIndex} onChange={(event) => edit("currentIndex", event.target.value)} /></label>
-        <label>Candidate index reference<input required maxLength={512} value={form.candidateIndex} onChange={(event) => edit("candidateIndex", event.target.value)} /></label>
-        <label>Corpus SHA-256<input required pattern="[0-9a-f]{64}" maxLength={64} value={form.corpus} onChange={(event) => edit("corpus", event.target.value)} /></label>
-        <label>Retrieval configuration SHA-256<input required pattern="[0-9a-f]{64}" maxLength={64} value={form.retrieval} onChange={(event) => edit("retrieval", event.target.value)} /></label>
-        <button className="standalone-action" disabled={!stable || busy || !clients.length || !suites.length || !candidates.length}>Save comparison intent</button>
-      </fieldset></form> : <p>Read-only comparison history.</p>}
-      <div className="onboarding-actions"><button className="standalone-action" disabled={busy || historyLoading} onClick={() => { setError(null); void loadHistory(bindingId); }}>Refresh comparisons</button></div>
-      {historyLoading ? <p role="status">Loading comparisons…</p> : !rows.length ? <p>No comparison intents for this requirement.</p> : null}
-      <p>{total} comparisons · showing the latest {rows.length}</p>
-      {rows.map((row) => <article key={row.id}><h3>{row.status.replaceAll("_", " ")}</h3><p>Created {new Date(row.created_at).toLocaleString()} · {project.clients.find((item) => item.id === row.consumer_client_id)?.name ?? row.consumer_client_id}</p>
-        <p>Current: {row.current_completed_cases}/{row.expected_cases} cases · Candidate: {row.candidate_completed_cases}/{row.expected_cases} cases</p>
-        {row.status === "cancel_requested" ? <p>Cancellation requested; consumer acknowledgement is still pending. This does not prove execution has stopped.</p> : null}
-        {row.status === "interrupted" ? <p>Execution was interrupted. Completion has not been established.</p> : null}
-        {row.error_code ? <p>Recorded failure: {row.error_code}</p> : null}
-        {row.evaluation_summary ? <div aria-label="Comparison outcome">
-          <p>Outcome: {row.evaluation_summary.eligibility.replaceAll("_", " ")} · {row.evaluation_summary.comparability.replaceAll("_", " ")}</p>
-          <p>Critical regressions: {row.evaluation_summary.critical_regressions}</p>
-          <ul>{Object.entries(row.evaluation_summary.metric_deltas).map(([metric, delta]) => <li key={metric}>{metric.replaceAll("_", " ")}: {delta >= 0 ? "+" : ""}{delta.toFixed(4)}</li>)}</ul>
-          <p>This recorded outcome does not replace or promote the current model.</p>
+      <p>Huidig doel: {stable ? `${stable.capability}@${stable.contract_version} · uitrol ${stable.id}` : "Er is geen huidige stabiele uitrol beschikbaar."}</p>
+      {canWrite ? <form className="onboarding-form" onSubmit={create}><fieldset disabled={busy || loading}><legend>Expliciete invoer voor de vergelijking</legend>
+        <label>Aangewezen projectconsument<select required value={form.consumer} onChange={(event) => edit("consumer", event.target.value)}><option value="">Kies een verbonden client</option>{clients.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <label>Evaluatieset van het project<select required value={form.suite} onChange={(event) => edit("suite", event.target.value)}><option value="">Kies een beoordeelde set</option>{suites.map((item) => <option key={item.id} value={item.latest_revision_id}>{item.name} · {item.latest_revision} · {item.case_count} cases</option>)}</select></label>
+        <label>Kandidaat-experiment<select required value={form.route} onChange={(event) => edit("route", event.target.value)}><option value="">Kies een actieve kandidaat</option>{candidates.map((item) => <option key={item.id} value={item.id}>{item.route_key} · {item.purpose}</option>)}</select></label>
+        <p>Indexverwijzingen wijzen de huidige en de kandidaat-retrievalindex aan die je project bijhoudt. SHA-256-waarden identificeren het exacte corpus en de retrievalconfiguratie; haal ze bij de consument op, niet uit modelnamen.</p>
+        <label>Huidige indexverwijzing<input required maxLength={512} value={form.currentIndex} onChange={(event) => edit("currentIndex", event.target.value)} /></label>
+        <label>Kandidaat-indexverwijzing<input required maxLength={512} value={form.candidateIndex} onChange={(event) => edit("candidateIndex", event.target.value)} /></label>
+        <label>Corpus-SHA-256<input required pattern="[0-9a-f]{64}" maxLength={64} value={form.corpus} onChange={(event) => edit("corpus", event.target.value)} /></label>
+        <label>Retrievalconfiguratie-SHA-256<input required pattern="[0-9a-f]{64}" maxLength={64} value={form.retrieval} onChange={(event) => edit("retrieval", event.target.value)} /></label>
+        <button className="standalone-action" disabled={!stable || busy || !clients.length || !suites.length || !candidates.length}>Vergelijkingsintentie opslaan</button>
+      </fieldset></form> : <p>Vergelijkingsgeschiedenis (alleen lezen).</p>}
+      <div className="onboarding-actions"><button className="standalone-action" disabled={busy || historyLoading} onClick={() => { setError(null); void loadHistory(bindingId); }}>Vergelijkingen vernieuwen</button></div>
+      {historyLoading ? <p role="status">Vergelijkingen laden…</p> : !rows.length ? <p>Geen vergelijkingsintenties voor deze vereiste.</p> : null}
+      <p>{total} vergelijkingen · de laatste {rows.length} getoond</p>
+      {rows.map((row) => <article key={row.id}><h3>{comparisonStatusLabel(row.status)}</h3><p>Aangemaakt {formatDateTime(row.created_at)} · {project.clients.find((item) => item.id === row.consumer_client_id)?.name ?? row.consumer_client_id}</p>
+        <p>Huidig: {row.current_completed_cases}/{row.expected_cases} cases · Kandidaat: {row.candidate_completed_cases}/{row.expected_cases} cases</p>
+        {row.status === "cancel_requested" ? <p>Annulering aangevraagd; de bevestiging van de consument is nog in behandeling. Dit bewijst niet dat de uitvoering gestopt is.</p> : null}
+        {row.status === "interrupted" ? <p>De uitvoering werd onderbroken. Voltooiing is niet vastgesteld.</p> : null}
+        {row.error_code ? <p>Geregistreerde fout: {row.error_code}</p> : null}
+        {row.evaluation_summary ? <div aria-label="Uitkomst van de vergelijking">
+          <p>Uitkomst: {comparisonOutcomeLabel(row.evaluation_summary.eligibility)} · {comparisonOutcomeLabel(row.evaluation_summary.comparability)}</p>
+          <p>Kritieke regressies: {row.evaluation_summary.critical_regressions}</p>
+          <ul>{Object.entries(row.evaluation_summary.metric_deltas).map(([metric, delta]) => <li key={metric}>{metric.replaceAll("_", " ")}: {delta >= 0 ? "+" : ""}{formatDecimal(delta, 4)}</li>)}</ul>
+          <p>Deze geregistreerde uitkomst vervangt of promoveert het huidige model niet.</p>
         </div> : null}
-        {row.status === "completed" ? <button className="standalone-action" onClick={() => setReviewId(row.id)}>Review replacement impact</button> : null}
-        {row.evaluation_comparison_id ? <p>Recorded evaluation: <code>{row.evaluation_comparison_id}</code></p> : null}
-        {canWrite && !terminal.has(row.status) && row.status !== "cancel_requested" ? <button className="standalone-action" disabled={busy} onClick={() => void run(() => api.cancelSelectedComparison(row.id, row.version), "Cancellation response recorded. Review the authoritative status below.")}>Request cancellation</button> : null}
+        {row.status === "completed" ? <button className="standalone-action" onClick={() => setReviewId(row.id)}>Impact van de vervanging bekijken</button> : null}
+        {row.evaluation_comparison_id ? <p>Geregistreerde evaluatie: <code>{row.evaluation_comparison_id}</code></p> : null}
+        {canWrite && !terminal.has(row.status) && row.status !== "cancel_requested" ? <button className="standalone-action" disabled={busy} onClick={() => void run(() => api.cancelSelectedComparison(row.id, row.version), "Annuleringsantwoord geregistreerd. Controleer hieronder de gezaghebbende status.")}>Annulering aanvragen</button> : null}
       </article>)}
       {reviewId && rows.some((row) => row.id === reviewId && row.status === "completed") ? <SelectedModelReplacementPanel key={`${bindingId}:${reviewId}:${operatorSessionVersion()}`} comparisonId={reviewId} onClose={() => setReviewId(null)} /> : null}
     </> : null}

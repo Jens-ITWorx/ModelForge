@@ -1,0 +1,121 @@
+{
+  "capability": "assistant.general@2",
+  "cases": [
+    {
+      "id": "netops-config",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Maak een switchconfiguratie voor SW-ACC-01 (48 poorten): VLAN 10 STAFF, VLAN 20 GUESTS, VLAN 99 MGMT. Poorten 1-24 toegang VLAN 10 met portfast en bpduguard, poorten 25-36 toegang VLAN 20, poort 48 trunk met VLAN 10,20,99 en native VLAN 99. Beheeradres 192.0.2.11/24, gateway 192.0.2.1, alleen SSH versie 2."
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "opscenter-log-summary",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Vat deze logregels samen in drie zinnen: wat is het probleem, wat is de waarschijnlijke oorzaak en wat moet er eerst gebeuren?\n\n12:01:04 api WARN pool exhausted (max=10, waiting=14)\n12:01:09 worker ERROR could not obtain connection within 5s\n12:01:15 api ERROR request /orders timed out after 30s\n12:02:02 worker ERROR could not obtain connection within 5s"
+        }
+      ],
+      "max_latency_ms": 120000
+    },
+    {
+      "id": "example-vault-json",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Analyseer deze huurovereenkomst en antwoord uitsluitend met JSON met de sleutels partijen, startdatum, huurprijs_per_maand, waarborg_eur en risicos_voor_huurder.\n\nHuurovereenkomst garagebox: verhuurder De Smet BV, huurder Pieter Claes. Start op 1 februari 2027. Huurprijs 95 euro per maand, waarborg drie maanden huur. Opzegging enkel per aangetekend schrijven met 6 maanden opzegtermijn. Bij laattijdige betaling 12% intrest per jaar. De verhuurder mag de box betreden zonder voorafgaande verwittiging."
+        }
+      ],
+      "max_latency_ms": 120000
+    },
+    {
+      "id": "portfolio-question",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Beantwoord de vraag van de bezoeker in maximaal drie zinnen, alleen op basis van de context.\n\nContext: Jens bouwt zelfstandig IT-oplossingen: een Unraid-server met Docker, een eigen Gitea en eigen tools voor modelbeheer en netwerkautomatisering.\n\nVraag: Wat bouwt Jens en waarom zou ik hem aannemen voor een netwerkfunctie?"
+        }
+      ],
+      "max_latency_ms": 120000
+    },
+    {
+      "id": "media-codec-advice",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ik heb een 14,8 GB MKV (H.264, DTS-HD MA 5.1) die ik via Plex op mijn LAN wil streamen met een RTX 4080. Geef een ffmpeg-commando met NVENC dat visueel transparant is en ruimte bespaart, met korte uitleg en verwachte grootte."
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "geointel-report",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Schrijf een kort rapport (vier tot zes zinnen) op basis van deze resultaten.\n\nGebied: Gent-Noord. Analyse: 214 gebouwen gedetecteerd, 2 nieuwe ten opzichte van 2024 (140 m2 met hoge betrouwbaarheid en 22 m2 met lage betrouwbaarheid). Totale onzekerheid 12%."
+        }
+      ],
+      "max_latency_ms": 120000
+    },
+    {
+      "id": "example-mesh-actions-json",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Haal de actiepunten uit dit vergaderverslag en antwoord uitsluitend met JSON in de vorm {\"actions\":[{\"owner\":..,\"task\":..,\"due\":..}]}. Gebruik null als er geen datum is.\n\nSara bekijkt de firewallofferte tegen 19 december 2024. Tom zet de back-up van de NAS opnieuw op voor 31 december 2024. Jens belt de klant over de vertraging, zonder vaste datum."
+        }
+      ],
+      "max_latency_ms": 120000
+    },
+    {
+      "id": "dutch-email",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Schrijf een korte, beleefde e-mail in het Nederlands aan een klant: de migratie van zijn mailserver wordt een week uitgesteld wegens vertraging bij een leverancier. Stel een kort telefoontje voor."
+        }
+      ],
+      "max_latency_ms": 120000
+    },
+    {
+      "id": "tool-call",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Gebruik de beschikbare functie wanneer die de vraag beantwoordt."
+        },
+        {
+          "role": "user",
+          "content": "Is de container mediarr gezond? Controleer de status."
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "container_status",
+            "description": "Geeft de status van een container op de server.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "Naam van de container"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          }
+        }
+      ],
+      "expect_tool_call": true,
+      "max_latency_ms": 120000
+    }
+  ]
+}

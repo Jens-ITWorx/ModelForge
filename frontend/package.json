@@ -12,6 +12,7 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "@fontsource-variable/mona-sans": "^5.3.1",
     "@vitejs/plugin-react": "^6.1.0",
     "lucide-react": "^1.34.0",
     "react": "^19.2.8",

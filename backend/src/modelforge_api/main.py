@@ -55,7 +55,7 @@ from modelforge_api.api.routes import (
     update_preflight,
 )
 from modelforge_api.db import engine, get_session
-from modelforge_api.domain.observability import metrics, route_class
+from modelforge_api.domain.observability import is_routine_poll, metrics, route_class
 from modelforge_api.domain.release import build_identity
 from modelforge_api.services.alert_notifications import AlertNotificationError
 from modelforge_api.services.configuration_changes import ConfigurationError
@@ -95,7 +95,9 @@ from modelforge_api.services.startup_validation import enforce_startup
 from modelforge_api.settings import Settings, get_settings
 
 settings = get_settings()
-structlog.configure(processors=[structlog.processors.JSONRenderer()])
+structlog.configure(
+    processors=[structlog.processors.JSONRenderer()], cache_logger_on_first_use=True
+)
 logger = structlog.get_logger()
 
 
@@ -602,6 +604,9 @@ async def correlation_middleware(
         {**labels, "status_class": f"{effective_status_code // 100}xx"},
     )
     metrics.observe("modelforge_api_request_duration_seconds", labels, duration_seconds)
+    if is_routine_poll(request.url.path, effective_status_code):
+        # Counted and timed above; a log line per idle poll was most of the API's log volume.
+        return response
     logger.info(
         "http_request",
         correlation_id=correlation_id,

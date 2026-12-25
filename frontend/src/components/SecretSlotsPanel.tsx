@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, operatorSessionVersion } from "../lib/api";
 import type { ManagedOperatorRole, SecretSlotCatalog, SecretSlotMutation } from "../types";
+import { formatDateTime } from "../lib/format";
 
 export function SecretSlotsPanel({ role }: { role: ManagedOperatorRole }) {
   const [catalog, setCatalog] = useState<SecretSlotCatalog | null>(null);
@@ -17,7 +18,7 @@ export function SecretSlotsPanel({ role }: { role: ManagedOperatorRole }) {
   const current = () => alive.current && generation.current === operatorSessionVersion();
   const clearToken = () => { if (token.current) token.current.value = ""; };
   function failure(cause: unknown) {
-    if (current()) setError(`${cause instanceof ApiError ? `${cause.code ?? "REQUEST_FAILED"}: ` : ""}${cause instanceof Error ? cause.message : "Secret operation failed"}. Refresh metadata before retrying.`);
+    if (current()) setError(`${cause instanceof ApiError ? `${cause.code ?? "REQUEST_FAILED"}: ` : ""}${cause instanceof Error ? cause.message : "Geheimactie mislukt"}. Vernieuw de metadata voordat je het opnieuw probeert.`);
   }
   async function refresh() {
     if (inFlight.current || !current()) return;
@@ -48,10 +49,10 @@ export function SecretSlotsPanel({ role }: { role: ManagedOperatorRole }) {
     const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") as SecretSlotMutation["action"] | null;
     if (!action) return;
     const base = { expected_revision: slot.revision, reason: String(data.get("reason") ?? "").trim() };
-    if (base.reason.length < 8) { setError("Provide a non-secret reason of at least eight characters."); return; }
-    if (action === "revoke" && data.get("confirm_slot") !== slot.slot) { setError("Type huggingface_control_plane to confirm revocation."); return; }
-    if ((action === "test" || action === "activate") && (!candidate || candidate.revoked_at || candidate.version !== slot.candidate_version)) { setError("Select the current candidate version."); return; }
-    if (action === "activate" && !recentPass) { setError("Test this candidate successfully within five minutes before activation."); return; }
+    if (base.reason.length < 8) { setError("Geef een reden van minstens acht tekens op, zonder geheime gegevens."); return; }
+    if (action === "revoke" && data.get("confirm_slot") !== slot.slot) { setError("Typ huggingface_control_plane om de intrekking te bevestigen."); return; }
+    if ((action === "test" || action === "activate") && (!candidate || candidate.revoked_at || candidate.version !== slot.candidate_version)) { setError("Kies de huidige kandidaatversie."); return; }
+    if (action === "activate" && !recentPass) { setError("Test deze kandidaat binnen vijf minuten succesvol voor de activatie."); return; }
     const body: SecretSlotMutation = action === "set" ? { ...base, action, value } : action === "revoke" ? { ...base, action, confirm_slot: slot.slot } : { ...base, action, version: Number(selected) };
     inFlight.current = true; setBusy(true); setError(null); setNotice(null);
     try {
@@ -60,33 +61,33 @@ export function SecretSlotsPanel({ role }: { role: ManagedOperatorRole }) {
       setCatalog((previous) => previous ? { ...previous, slot: next } : null);
       setSelected(String(next.candidate_version ?? ""));
       const tested = next.versions.find((item) => item.version === Number(selected));
-      if (action === "test" && tested?.test_status !== "passed") setError(`Provider test failed: ${tested?.test_code ?? "no successful result"}. This does not authorize activation.`);
-      else setNotice(action === "test" ? "Token authentication test passed. Repository entitlement and node downloads are not tested." : `${action === "set" ? "Candidate saved; test and activate it before use" : action === "activate" ? "Activated for new control-plane requests" : "All managed versions revoked"}. Change audited.`);
+      if (action === "test" && tested?.test_status !== "passed") setError(`Providertest mislukt: ${tested?.test_code ?? "geen geslaagd resultaat"}. Dit geeft geen toestemming voor activatie.`);
+      else setNotice(action === "test" ? "Authenticatietest van het token geslaagd. Repositorytoegang en node-downloads zijn niet getest." : `${action === "set" ? "Kandidaat opgeslagen; test en activeer ze voor gebruik" : action === "activate" ? "Geactiveerd voor nieuwe aanvragen van de ModelForge-server" : "Alle beheerde versies ingetrokken"}. Wijziging geauditeerd.`);
     } catch (cause) { failure(cause); }
     finally { clearToken(); inFlight.current = false; if (current()) setBusy(false); }
   }
-  if (locked) return <section className="panel"><p role="status">The Console session changed. Reopen secret management after unlocking.</p></section>;
-  return <section className="panel onboarding-panel" aria-label="Platform secret slots">
-    <div className="operations-section-title"><h2>Platform secret slots</h2><button className="standalone-action" disabled={busy} onClick={() => void refresh()}>Refresh secret metadata</button></div>
-    <p>Hugging Face control-plane discovery and repository metadata only. Node download credentials remain separately deployed.</p>
-    {error && <p role="alert" className="error-banner">{error}</p>}{notice && <p role="status">{notice}</p>}{busy && <p role="status">Loading secret state…</p>}
-    {slot && <><p>Source: {slot.source} · State: {slot.state} · Revision: {slot.revision} · Active version: {slot.active_version ?? "none"}</p>
-      <p>The first set switches to managed mode and blocks discovery until activation. There is no fallback to deployment credentials. An existing active version continues during rotation.</p>
-      {!slot.root_key_available && <p role="status">The encryption root key must be provisioned externally before managed writes. It cannot be supplied through this Console.</p>}
-      <ul>{slot.versions.map((version) => <li key={version.version}>Version {version.version} · {version.revoked_at ? "revoked" : version.test_status} · Key ID: {version.key_id} · Test: {version.tested_at ? new Date(version.tested_at).toLocaleString() : "not recorded"}{version.test_code ? ` · ${version.test_code}` : ""}</li>)}</ul>
+  if (locked) return <section className="panel"><p role="status">De Consolesessie is gewijzigd. Open het geheimbeheer opnieuw na het ontgrendelen.</p></section>;
+  return <section className="panel onboarding-panel" aria-label="Geheimslots van het platform">
+    <div className="operations-section-title"><h2>Geheimslots van het platform</h2><button className="standalone-action" disabled={busy} onClick={() => void refresh()}>Geheimmetadata vernieuwen</button></div>
+    <p>Alleen Hugging Face-ontdekking en repositorymetadata via de ModelForge-server. De toegangssleutels voor node-downloads worden apart uitgerold.</p>
+    {error && <p role="alert" className="error-banner">{error}</p>}{notice && <p role="status">{notice}</p>}{busy && <p role="status">Geheimstatus laden…</p>}
+    {slot && <><p>Bron: {slot.source} · Status: {slot.state} · Revisie: {slot.revision} · Actieve versie: {slot.active_version ?? "geen"}</p>
+      <p>De eerste instelling schakelt over naar beheerde modus en blokkeert ontdekking tot de activatie. Er is geen terugvaloptie naar deployment-toegangssleutels. Een bestaande actieve versie blijft werken tijdens de rotatie.</p>
+      {!slot.root_key_available && <p role="status">De root-encryptiesleutel moet extern worden ingericht voordat beheerde schrijfacties mogelijk zijn. Hij kan niet via deze Console worden opgegeven.</p>}
+      <ul>{slot.versions.map((version) => <li key={version.version}>Versie {version.version} · {version.revoked_at ? "ingetrokken" : version.test_status} · Sleutel-ID: {version.key_id} · Test: {version.tested_at ? formatDateTime(version.tested_at) : "niet geregistreerd"}{version.test_code ? ` · ${version.test_code}` : ""}</li>)}</ul>
       {role === "admin" ? <form onSubmit={(event) => void submit(event)} noValidate><fieldset className="onboarding-form" disabled={busy || !slot.root_key_available}>
-        <legend>Manage Hugging Face control-plane token</legend>
-        <label>New token<input ref={token} type="password" autoComplete="new-password" aria-label="New Hugging Face token" /></label>
-        <p>Write only. The token is cleared on every submission, refresh, lock or navigation; it cannot be revealed or exported.</p>
-        <label>Candidate version<select aria-label="Secret candidate version" value={selected} onChange={(event) => { clearToken(); setSelected(event.target.value); }}><option value="">Select candidate</option>{slot.versions.map((version) => <option key={version.version} value={version.version} disabled={!!version.revoked_at || version.version !== slot.candidate_version}>Version {version.version}{version.version !== slot.candidate_version ? " (historical)" : ""}</option>)}</select></label>
-        <label>Reason<input name="reason" aria-label="Secret change reason" maxLength={500} /></label>
-        <button className="standalone-action" type="submit" value="set">Save candidate token</button>
-        <button className="standalone-action" type="submit" value="test" disabled={!candidate || !!candidate.revoked_at}>Test candidate</button>
-        <button className="standalone-action" type="submit" value="activate" disabled={!recentPass || !!candidate?.revoked_at}>Activate candidate</button>
-        <label>Confirm slot to revoke<input name="confirm_slot" aria-label="Confirm secret revocation" placeholder="huggingface_control_plane" /></label>
-        <button className="standalone-action" type="submit" value="revoke">Revoke all managed versions</button>
-      </fieldset></form> : <p>Viewer and operator access is read only. An administrator is required to change secrets.</p>}
-      <h3>Deployment-managed secrets</h3><ul>{catalog.deployment_secrets.map((item) => <li key={item.key}>{item.key}: {item.configured ? "configured" : "not configured"} · {item.consumer} · restart required · read only</li>)}</ul>
+        <legend>Hugging Face-token van de ModelForge-server beheren</legend>
+        <label>Nieuw token<input ref={token} type="password" autoComplete="new-password" aria-label="Nieuw Hugging Face-token" /></label>
+        <p>Alleen schrijven. Het token wordt gewist bij elke verzending, vernieuwing, vergrendeling of navigatie; het kan niet worden getoond of geëxporteerd.</p>
+        <label>Kandidaatversie<select aria-label="Kandidaatversie van het geheim" value={selected} onChange={(event) => { clearToken(); setSelected(event.target.value); }}><option value="">Kies kandidaat</option>{slot.versions.map((version) => <option key={version.version} value={version.version} disabled={!!version.revoked_at || version.version !== slot.candidate_version}>Versie {version.version}{version.version !== slot.candidate_version ? " (historisch)" : ""}</option>)}</select></label>
+        <label>Reden<input name="reason" aria-label="Reden voor wijziging van het geheim" maxLength={500} /></label>
+        <button className="standalone-action" type="submit" value="set">Kandidaattoken opslaan</button>
+        <button className="standalone-action" type="submit" value="test" disabled={!candidate || !!candidate.revoked_at}>Kandidaat testen</button>
+        <button className="standalone-action" type="submit" value="activate" disabled={!recentPass || !!candidate?.revoked_at}>Kandidaat activeren</button>
+        <label>Slot bevestigen om in te trekken<input name="confirm_slot" aria-label="Intrekking van het geheim bevestigen" placeholder="huggingface_control_plane" /></label>
+        <button className="standalone-action" type="submit" value="revoke">Alle beheerde versies intrekken</button>
+      </fieldset></form> : <p>Viewer- en operatortoegang is alleen-lezen. Een beheerder is vereist om geheimen te wijzigen.</p>}
+      <h3>Door de deployment beheerde geheimen</h3><ul>{catalog.deployment_secrets.map((item) => <li key={item.key}>{item.key}: {item.configured ? "geconfigureerd" : "niet geconfigureerd"} · {item.consumer} · herstart vereist · alleen-lezen</li>)}</ul>
     </>}
   </section>;
 }

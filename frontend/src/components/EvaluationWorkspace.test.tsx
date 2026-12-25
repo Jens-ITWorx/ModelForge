@@ -114,47 +114,47 @@ describe("M6 evaluation workspace", () => {
   it("shows real current and shadow runs without claiming cutover", async () => {
     mockEvaluation(); render(<EvaluationWorkspace />);
     expect(await screen.findByText("SHADOW")).toBeInTheDocument();
-    expect(screen.getByText("CURRENT")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "comparisons" }));
-    expect(screen.getByText("eligible")).toBeInTheDocument();
-    expect(screen.getByText(/Promotion performed: no/)).toBeInTheDocument();
+    expect(screen.getByText("HUIDIG")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "vergelijkingen" }));
+    expect(screen.getByText("in aanmerking")).toBeInTheDocument();
+    expect(screen.getByText(/Promotie uitgevoerd: nee/)).toBeInTheDocument();
   });
 
   it("renders migration progress, failures, retries and background QoS", async () => {
     mockEvaluation(); render(<EvaluationWorkspace />);
     await screen.findByText("SHADOW");
-    fireEvent.click(screen.getByRole("button", { name: "migrations" }));
-    expect(screen.getByText("597 / 597 chunks · 0 failed · 2 retried")).toBeInTheDocument();
-    expect(screen.getByText(/Priority background/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "migraties" }));
+    expect(screen.getByText("597 / 597 chunks · 0 mislukt · 2 opnieuw geprobeerd")).toBeInTheDocument();
+    expect(screen.getByText(/Prioriteit background/)).toBeInTheDocument();
   });
 
   it("supports bounded critical-case drilldown", async () => {
     mockEvaluation(); render(<EvaluationWorkspace />);
-    fireEvent.click((await screen.findAllByRole("button", { name: "Inspect case evidence" }))[0]);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Case-bewijs bekijken" }))[0]);
     expect(await screen.findByText("critical-query")).toBeInTheDocument();
-    expect(screen.getByText("critical")).toBeInTheDocument();
-    expect(screen.getByText(/First relevant rank: 1/)).toBeInTheDocument();
+    expect(screen.getByText("kritiek")).toBeInTheDocument();
+    expect(screen.getByText(/Eerste relevante rang: 1/)).toBeInTheDocument();
   });
 
   it("renders a multi-candidate evidence matrix without a weighted score", async () => {
     mockEvaluation(); render(<EvaluationWorkspace />);
     await screen.findByText("SHADOW");
-    fireEvent.click(screen.getByRole("button", { name: "model comparisons" }));
-    expect(screen.getByRole("table", { name: "Embedding candidate comparison" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "modelvergelijkingen" }));
+    expect(screen.getByRole("table", { name: "Vergelijking van embeddingkandidaten" })).toBeInTheDocument();
     expect(screen.getByText("Qwen retrieval-aware")).toBeInTheDocument();
-    expect(screen.getByText("1.40 GiB")).toBeInTheDocument();
-    expect(screen.getByText(/No weighted score or automatic cutover/)).toBeInTheDocument();
+    expect(screen.getByText("1,40 GiB")).toBeInTheDocument();
+    expect(screen.getByText(/Geen gewogen score of automatische cutover/)).toBeInTheDocument();
   });
 
   it("separates frozen pools, pipeline runs and blocked discovery evidence", async () => {
     mockEvaluation(); render(<EvaluationWorkspace />);
     await screen.findByText("SHADOW");
-    fireEvent.click(screen.getByRole("button", { name: "candidate pools" }));
-    expect(screen.getByText("Frozen top-40")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "kandidaatpools" }));
+    expect(screen.getByText("Bevroren top-40")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "reranking" }));
-    expect(screen.getByText("Fixed-pool reranking")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "discovery" }));
+    expect(screen.getByText("Reranking met vaste pool")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "ontdekking" }));
     expect(screen.getByText("bge-m3")).toBeInTheDocument();
-    expect(screen.getByText("discovery security blocked")).toBeInTheDocument();
+    expect(screen.getByText("beveiliging geblokkeerd")).toBeInTheDocument();
   });
 });

@@ -79,14 +79,14 @@ describe("OperationsCockpit", () => {
   it("keeps the overall state unknown when evidence has not loaded", () => {
     render(<OperationsCockpit evidence={{ jobs: unknown(), selfCheck: unknown(), recovery: unknown(), activeLeases: unknown() }} />);
 
-    const overall = screen.getByRole("article", { name: "Overall operations status" });
-    expect(within(overall).getByText(/COCKPIT · UNKNOWN/)).toBeInTheDocument();
-    expect(screen.getByRole("article", { name: "Artifact jobs" })).toHaveTextContent("UNKNOWN");
-    expect(screen.getByRole("article", { name: "Active lease records" })).toHaveTextContent("UNKNOWN");
-    expect(screen.getByRole("article", { name: "Backup freshness" })).toHaveTextContent("UNKNOWN");
-    expect(screen.getByRole("article", { name: "Node health" })).toHaveTextContent("UNKNOWN");
-    expect(screen.getByRole("article", { name: "Scheduler health" })).toHaveTextContent("UNKNOWN");
-    expect(screen.getByRole("article", { name: "Storage health" })).toHaveTextContent("UNKNOWN");
+    const overall = screen.getByRole("article", { name: "Algemene operationele status" });
+    expect(within(overall).getByText(/Cockpit · Onbekend/)).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Artifacttaken" })).toHaveTextContent("Onbekend");
+    expect(screen.getByRole("article", { name: "Actieve leaserecords" })).toHaveTextContent("Onbekend");
+    expect(screen.getByRole("article", { name: "Actualiteit van back-ups" })).toHaveTextContent("Onbekend");
+    expect(screen.getByRole("article", { name: "Gezondheid rekennodes" })).toHaveTextContent("Onbekend");
+    expect(screen.getByRole("article", { name: "Gezondheid scheduler" })).toHaveTextContent("Onbekend");
+    expect(screen.getByRole("article", { name: "Gezondheid opslag" })).toHaveTextContent("Onbekend");
   });
 
   it("groups current job, backup, scheduler lease, and self-check evidence", () => {
@@ -97,13 +97,13 @@ describe("OperationsCockpit", () => {
 
     render(<OperationsCockpit evidence={loaded} />);
 
-    expect(within(screen.getByRole("article", { name: "Overall operations status" })).getByText(/COCKPIT · ATTENTION/)).toBeInTheDocument();
-    expect(screen.getByRole("article", { name: "Artifact jobs" })).toHaveTextContent("1 open · 1 failed");
-    expect(screen.getByRole("article", { name: "Active lease records" })).toHaveTextContent("PASS");
-    expect(screen.getByRole("article", { name: "Active lease records" })).toHaveTextContent("No current scheduler lease records");
-    expect(screen.getByRole("article", { name: "Backup freshness" })).toHaveTextContent("STALE");
-    expect(screen.getByRole("article", { name: "Scheduler health" })).toHaveTextContent("FAIL");
-    expect(screen.getByRole("article", { name: "Storage health" })).toHaveTextContent("WARN");
+    expect(within(screen.getByRole("article", { name: "Algemene operationele status" })).getByText(/Cockpit · Aandacht nodig/)).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Artifacttaken" })).toHaveTextContent("1 open · 1 mislukt");
+    expect(screen.getByRole("article", { name: "Actieve leaserecords" })).toHaveTextContent("In orde");
+    expect(screen.getByRole("article", { name: "Actieve leaserecords" })).toHaveTextContent("geen actuele scheduler-leaserecords");
+    expect(screen.getByRole("article", { name: "Actualiteit van back-ups" })).toHaveTextContent("Verouderd");
+    expect(screen.getByRole("article", { name: "Gezondheid scheduler" })).toHaveTextContent("Mislukt");
+    expect(screen.getByRole("article", { name: "Gezondheid opslag" })).toHaveTextContent("Waarschuwing");
   });
 
   it("does not infer a clean job inventory from the API's full 100-record page", () => {
@@ -112,8 +112,8 @@ describe("OperationsCockpit", () => {
 
     render(<OperationsCockpit evidence={loaded} />);
 
-    expect(screen.getByRole("article", { name: "Artifact jobs" })).toHaveTextContent("newest 100");
-    expect(within(screen.getByRole("article", { name: "Overall operations status" })).getByText(/COCKPIT · UNKNOWN/)).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Artifacttaken" })).toHaveTextContent("nieuwste 100");
+    expect(within(screen.getByRole("article", { name: "Algemene operationele status" })).getByText(/Cockpit · Onbekend/)).toBeInTheDocument();
     expect(screen.queryByText("NO KNOWN ISSUES")).not.toBeInTheDocument();
   });
 
@@ -123,7 +123,7 @@ describe("OperationsCockpit", () => {
 
     render(<OperationsCockpit evidence={loaded} />);
 
-    expect(screen.getByRole("article", { name: "Node health" })).toHaveTextContent("UNKNOWN");
+    expect(screen.getByRole("article", { name: "Gezondheid rekennodes" })).toHaveTextContent("Onbekend");
   });
 
   it("shows exact current project, node and deployment identities from a lease record", () => {
@@ -132,14 +132,14 @@ describe("OperationsCockpit", () => {
 
     render(<OperationsCockpit evidence={loaded} />);
 
-    const card = screen.getByRole("article", { name: "Active lease records" });
-    expect(card).toHaveTextContent("IN PROGRESS");
+    const card = screen.getByRole("article", { name: "Actieve leaserecords" });
+    expect(card).toHaveTextContent("Bezig");
     expect(card).toHaveTextContent("project-1");
     expect(card).toHaveTextContent("node-1");
     expect(card).toHaveTextContent("deployment-1");
     expect(card).toHaveTextContent("RUNNING");
     expect(card).toHaveTextContent("Heartbeat");
-    expect(card).toHaveTextContent("not a live node check");
+    expect(card).toHaveTextContent("geen live controle van de rekennode");
     expect(card).not.toHaveTextContent(/resident model/i);
   });
 
@@ -149,8 +149,8 @@ describe("OperationsCockpit", () => {
 
     render(<OperationsCockpit evidence={loaded} />);
 
-    const card = screen.getByRole("article", { name: "Active lease records" });
-    expect(card).toHaveTextContent("UNKNOWN");
-    expect(card).toHaveTextContent("bounded 100-record inventory is truncated");
+    const card = screen.getByRole("article", { name: "Actieve leaserecords" });
+    expect(card).toHaveTextContent("Onbekend");
+    expect(card).toHaveTextContent("begrensde inventaris van 100 records is ingekort");
   });
 });

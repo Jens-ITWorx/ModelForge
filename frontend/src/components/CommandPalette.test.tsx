@@ -209,7 +209,7 @@ describe("Quick Jump entity search", () => {
     const input = await screen.findByRole("combobox", { name: "Zoeken in ModelForge" });
     fireEvent.change(input, { target: { value: "needle-shadow-v4" } });
 
-    const result = await screen.findByRole("option", { name: /Migration plan · BACKFILLING.*REQUIRES_REINDEX/ });
+    const result = await screen.findByRole("option", { name: /Migratieplan · BACKFILLING.*REQUIRES_REINDEX/ });
     fireEvent.click(result);
     expect(onNavigate).toHaveBeenLastCalledWith("migrations", "#/advanced/migrations?migration=migration-plan-1");
     expect(api.migrationPlans).toHaveBeenCalledWith(operatorCredentialReference(), 100);

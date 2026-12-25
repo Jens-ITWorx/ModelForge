@@ -92,7 +92,7 @@ function headerRecord(headers?: HeadersInit): Record<string, string> {
 function requestHeaders(path: string, headers?: HeadersInit): Record<string, string> {
   if (inMemoryOperatorCredential && Date.now() >= sessionDeadline) {
     invalidateOperatorSession();
-    if (!isPublicCredentialPath(path) && !isMachineCredentialPath(path)) throw new ApiError("The Console session expired; unlock again.", 401, {}, "SESSION_EXPIRED");
+    if (!isPublicCredentialPath(path) && !isMachineCredentialPath(path)) throw new ApiError("De console-sessie is verlopen; ontgrendel opnieuw.", 401, {}, "SESSION_EXPIRED");
   }
   const result = headerRecord(headers);
   const hasExplicitOperatorHeader = Object.keys(result).some((name) => name.toLowerCase() === OPERATOR_HEADER.toLowerCase());
@@ -101,7 +101,7 @@ function requestHeaders(path: string, headers?: HeadersInit): Record<string, str
 }
 function handleSessionInvalidation(path: string, status: number, version: number): void {
   if (inMemoryOperatorCredential && Date.now() >= sessionDeadline) invalidateOperatorSession();
-  if (version !== sessionVersion && !isPublicCredentialPath(path) && !isMachineCredentialPath(path)) throw new ApiError("The operator session changed; reload this view.", 401, {}, "SESSION_CHANGED");
+  if (version !== sessionVersion && !isPublicCredentialPath(path) && !isMachineCredentialPath(path)) throw new ApiError("De operatorsessie is gewijzigd; laad deze weergave opnieuw.", 401, {}, "SESSION_CHANGED");
   if (inMemoryOperatorCredential && !isPublicCredentialPath(path) && !isMachineCredentialPath(path) && status === 401) invalidateOperatorSession();
 }
 
@@ -163,14 +163,14 @@ async function failure(response: Response): Promise<ApiError> {
   const payload = await response.json().catch(() => null) as ErrorEnvelope | null;
   const message = payload?.error?.message ?? payload?.detail ?? `${response.status} ${response.statusText}`;
   const correlationId = payload?.error?.correlation_id;
-  return new ApiError(correlationId ? `${message} (correlation ${correlationId})` : message, response.status, payload?.error?.details ?? {}, payload?.error?.code, correlationId);
+  return new ApiError(correlationId ? `${message} (correlatie-ID ${correlationId})` : message, response.status, payload?.error?.details ?? {}, payload?.error?.code, correlationId);
 }
 async function decode<T>(response: Response, allowEmpty = false): Promise<T> {
   if (response.status === 204 || response.status === 205) return undefined as T;
   const body = await response.text();
   if (!body) {
     if (allowEmpty) return undefined as T;
-    throw new ApiError(`${response.status} response body is empty`, response.status, {}, "EMPTY_RESPONSE");
+    throw new ApiError(`${response.status}-antwoord heeft een lege inhoud`, response.status, {}, "EMPTY_RESPONSE");
   }
   return JSON.parse(body) as T;
 }
@@ -227,7 +227,7 @@ async function projectWorkspace(): Promise<ProjectWorkspaceView[]> {
     if (page.length < PROJECT_WORKSPACE_PAGE_SIZE) return projects;
     const nextAfterKey = page[page.length - 1]?.key;
     if (!nextAfterKey || (afterKey !== undefined && nextAfterKey <= afterKey)) {
-      throw new ApiError("Project list pagination did not advance", 502, {}, "PAGINATION_STALLED");
+      throw new ApiError("De paginering van de projectlijst schoot niet op", 502, {}, "PAGINATION_STALLED");
     }
     afterKey = nextAfterKey;
   }
@@ -243,24 +243,24 @@ async function modelChanges(projectKey = "", status = ""): Promise<ModelChangeLi
     if (status) query.set("status", status);
     const page = await getJson<ModelChangeList>(`/api/v1/project-workspace/changes?${query.toString()}`);
     if (page.items.length > MODEL_CHANGE_PAGE_SIZE || !Number.isInteger(page.total) || page.total < 0) {
-      throw new ApiError("Model change pagination returned an invalid page", 502, {}, "PAGINATION_INVALID");
+      throw new ApiError("De paginering van de modelwijzigingen gaf een ongeldige pagina terug", 502, {}, "PAGINATION_INVALID");
     }
     if (expectedTotal !== undefined && page.total !== expectedTotal) {
-      throw new ApiError("The model change list changed while it was loading. Retry to load a consistent list.", 409, {}, "PAGINATION_CHANGED");
+      throw new ApiError("De lijst met modelwijzigingen veranderde tijdens het laden. Probeer opnieuw om een consistente lijst te laden.", 409, {}, "PAGINATION_CHANGED");
     }
     expectedTotal = page.total;
     if (page.items.length === 0) {
       if (offset < page.total) {
-        throw new ApiError("Model change pagination did not advance", 502, {}, "PAGINATION_STALLED");
+        throw new ApiError("De paginering van de modelwijzigingen schoot niet op", 502, {}, "PAGINATION_STALLED");
       }
       return { items, total: page.total };
     }
     if (offset + page.items.length > page.total) {
-      throw new ApiError("The model change list changed while it was loading. Retry to load a consistent list.", 409, {}, "PAGINATION_CHANGED");
+      throw new ApiError("De lijst met modelwijzigingen veranderde tijdens het laden. Probeer opnieuw om een consistente lijst te laden.", 409, {}, "PAGINATION_CHANGED");
     }
     for (const item of page.items) {
       if (typeof item.id !== "string" || !item.id || seenIds.has(item.id)) {
-        throw new ApiError("The model change list shifted while it was loading. Retry to load a consistent list.", 409, {}, "PAGINATION_CHANGED");
+        throw new ApiError("De lijst met modelwijzigingen verschoof tijdens het laden. Probeer opnieuw om een consistente lijst te laden.", 409, {}, "PAGINATION_CHANGED");
       }
       seenIds.add(item.id);
     }
@@ -268,7 +268,7 @@ async function modelChanges(projectKey = "", status = ""): Promise<ModelChangeLi
     offset += page.items.length;
     if (offset === page.total) {
       if (seenIds.size !== page.total) {
-        throw new ApiError("The model change list shifted while it was loading. Retry to load a consistent list.", 409, {}, "PAGINATION_CHANGED");
+        throw new ApiError("De lijst met modelwijzigingen verschoof tijdens het laden. Probeer opnieuw om een consistente lijst te laden.", 409, {}, "PAGINATION_CHANGED");
       }
       return { items, total: page.total };
     }
@@ -294,9 +294,9 @@ export const api = {
   revokeManagedOperator: (slug: string, body: { expected_version: number; confirm_subject: string; reason: string }) => requestJson<ManagedOperatorChanged>(`/api/v1/operator/managed-identities/${encodeURIComponent(slug)}/revoke`, { method: "POST", body: JSON.stringify(body) }),
   loginWithPassword: async (password: string) => {
     const response = await fetch(`${API_BASE}/api/v1/operator/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }), cache: "no-store", credentials: "omit" });
-    if (!response.ok) throw new ApiError(response.status === 429 ? "Too many sign-in attempts. Try again in one minute." : response.status === 401 ? "Incorrect password." : "Password sign-in is unavailable. Please try again later.", response.status, {});
+    if (!response.ok) throw new ApiError(response.status === 429 ? "Te veel aanmeldpogingen. Probeer het over een minuut opnieuw." : response.status === 401 ? "Onjuist wachtwoord." : "Aanmelden met een wachtwoord is niet beschikbaar. Probeer het later opnieuw.", response.status, {});
     const session = await response.json() as { access_token?: unknown; expires_at?: unknown; expires_in?: unknown; token_type?: unknown };
-    if (typeof session.access_token !== "string" || !session.access_token.startsWith("mfpw_") || session.access_token.length > 2048 || session.token_type !== "bearer" || typeof session.expires_at !== "string" || !Number.isFinite(Date.parse(session.expires_at)) || typeof session.expires_in !== "number" || !Number.isInteger(session.expires_in) || session.expires_in <= 0 || session.expires_in > 900) throw new Error("Invalid operator session response");
+    if (typeof session.access_token !== "string" || !session.access_token.startsWith("mfpw_") || session.access_token.length > 2048 || session.token_type !== "bearer" || typeof session.expires_at !== "string" || !Number.isFinite(Date.parse(session.expires_at)) || typeof session.expires_in !== "number" || !Number.isInteger(session.expires_in) || session.expires_in <= 0 || session.expires_in > 900) throw new Error("Ongeldig antwoord voor de operatorsessie");
     return { access_token: session.access_token, expires_at: new Date(Date.now() + session.expires_in * 1000).toISOString() };
   },
   liveness: () => getJson<PublicHealth>("/api/v1/health/live"),

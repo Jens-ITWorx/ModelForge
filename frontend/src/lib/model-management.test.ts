@@ -69,7 +69,7 @@ describe("user-facing ModelForge language", () => {
 
   it("keeps environment separate from usage state", () => {
     expect(environmentLabel("production")).toBe("Productie");
-    expect(projectHealthLabel("healthy")).toBe("Alles werkt");
+    expect(projectHealthLabel("healthy")).toBe("In orde");
   });
 
   it("projects change-case and fit states in ordinary language", () => {

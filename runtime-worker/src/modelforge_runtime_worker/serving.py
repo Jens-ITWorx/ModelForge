@@ -42,6 +42,58 @@ class ResidentSlot:
     loaded_process_vram_bytes: int = 0
 
 
+# Failures scoped to one request: the caller's own input (including an Ollama HTTP 400 on chat),
+# a model answer the worker rejected (MODEL_OUTPUT_REJECTED: text under a required tool choice,
+# a malformed tool call, too many tool calls), a streamed generation that outran the chat
+# deadline while Ollama kept answering (GENERATION_TIMEOUT), or a streamed delta the control plane
+# could not take (STREAM_DELIVERY_FAILED: a Redis blip or an API restart; the Ollama stream was
+# closed, the runtime state is known). They fail only that job: the resident
+# model is unaffected, so the slot returns to warm and the next request on the deployment is
+# served. Every other failure (runtime, identity, INVALID_OUTPUT) keeps the slot busy: fail closed.
+CLIENT_INPUT_FAILURES = frozenset(
+    {
+        "INPUT_TOO_LONG",
+        "INVALID_INPUT",
+        "MODEL_OUTPUT_REJECTED",
+        "GENERATION_TIMEOUT",
+        "STREAM_DELIVERY_FAILED",
+    }
+)
+
+
+class StreamCancelled(ProbeFailure):
+    """The gateway's client left: the stream was stopped between deltas. Not a model failure."""
+
+    def __init__(self) -> None:
+        super().__init__("CANCELLED", "streamed chat answer was cancelled")
+
+_SPECIALIZED_OUTPUTS = {
+    "assistant.ops": "assistant_text",
+    "document.ocr": "ocr_text",
+    "vision.embedding": "float_vector",
+    "speech.transcription": "transcription",
+}
+
+
+def _expected_output(lease: AgentServingJobLease, payload: dict[str, Any] | None) -> str:
+    """The output type a specialized capability must return for this payload.
+
+    Every capability served by the Ollama adapter answers a chat payload with a chat completion and
+    the bounded assistant payload (also its health probe) with assistant text.
+    """
+
+    if lease.runtime_profile.get("adapter") == "ollama":
+        if payload is not None and payload.get("kind") == "chat":
+            return "chat_completion"
+        return "assistant_text"
+    expected = _SPECIALIZED_OUTPUTS.get(lease.capability)
+    if expected is None:
+        raise ProbeFailure(
+            "RUNTIME_INCOMPATIBLE", "capability has no execution path on this worker"
+        )
+    return expected
+
+
 class ServingEngine:
     """Bounded typed multi-residency worker; never an arbitrary model server."""
 
@@ -230,12 +282,7 @@ class ServingEngine:
                 health_summary = {"functional_health_ranking": True}
             else:
                 health_probe = adapter.probe("ModelForge specialized capability health probe")
-                expected_output = {
-                    "assistant.ops": "assistant_text",
-                    "document.ocr": "ocr_text",
-                    "vision.embedding": "float_vector",
-                    "speech.transcription": "transcription",
-                }[lease.capability]
+                expected_output = _expected_output(lease, None)
                 if (
                     health_probe.get("status") != "passed"
                     or health_probe.get("output_type") != expected_output
@@ -294,7 +341,11 @@ class ServingEngine:
                 ) from None
             raise
 
-    def _invoke(self, lease: AgentServingJobLease) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _invoke(
+        self,
+        lease: AgentServingJobLease,
+        on_delta: Callable[[dict[str, Any]], None] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         slot = self.slots.get(lease.deployment_id)
         if slot is None:
             raise ProbeFailure("RESIDENCY_LOAD_FAILED", "deployment is not resident")
@@ -329,13 +380,27 @@ class ServingEngine:
         else:
             if lease.modality_payload is None:
                 raise ProbeFailure("INVALID_INPUT", "modality invoke payload is missing")
-            result = adapter.invoke_modality(lease.modality_payload)
-            expected_output = {
-                "assistant.ops": "assistant_text",
-                "document.ocr": "ocr_text",
-                "vision.embedding": "float_vector",
-                "speech.transcription": "transcription",
-            }[lease.capability]
+            try:
+                expected_output = _expected_output(lease, lease.modality_payload)
+            except ProbeFailure:
+                slot.state = "warm"
+                raise
+            invoke_chat = getattr(adapter, "invoke_chat", None)
+            streamed = (
+                on_delta is not None
+                and callable(invoke_chat)
+                and lease.modality_payload.get("kind") == "chat"
+                and bool(lease.modality_payload.get("stream_ref"))
+            )
+            try:
+                if streamed and invoke_chat is not None:
+                    result = invoke_chat(lease.modality_payload, on_delta)
+                else:
+                    result = adapter.invoke_modality(lease.modality_payload)
+            except ProbeFailure as exc:
+                if exc.code in CLIENT_INPUT_FAILURES or isinstance(exc, StreamCancelled):
+                    slot.state = "warm"
+                raise
             if result.get("output_type") != expected_output:
                 slot.state = "warm"
                 raise ProbeFailure("INVALID_OUTPUT", "specialized output violated its contract")
@@ -416,7 +481,7 @@ class ServingEngine:
                 failed.unload()
                 del self._failed_adapters[lease.deployment_id]
                 del self._failed_leases[lease.deployment_id]
-            elif lease.capability == "assistant.ops":
+            elif lease.runtime_profile.get("adapter") == "ollama":
                 from modelforge_runtime_worker.ollama_assistant import OllamaAssistantAdapter
 
                 alias = lease.runtime_profile.get("launch_parameters", {}).get("ollama_model")
@@ -473,12 +538,18 @@ class ServingEngine:
             "power_draw_w": after["power_draw_w"],
         }
 
-    def execute(self, raw_lease: dict[str, Any]) -> AgentServingJobComplete:
+    def execute(
+        self,
+        raw_lease: dict[str, Any],
+        on_delta: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentServingJobComplete:
+        """Run one leased job. `on_delta` receives each streamed chat delta (streaming leases)."""
+
         lease = AgentServingJobLease.model_validate(raw_lease)
         if lease.operation == "load":
             result, metrics = self._load(lease)
         elif lease.operation == "invoke":
-            result, metrics = self._invoke(lease)
+            result, metrics = self._invoke(lease, on_delta)
         elif lease.operation == "health":
             result, metrics = self._health(lease)
         elif lease.operation == "drain":

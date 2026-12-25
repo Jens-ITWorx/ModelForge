@@ -1,20 +1,42 @@
 from __future__ import annotations
 
+import time
 import uuid
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Any
 
+import anyio
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from starlette.types import Send
 
-from modelforge_api.api.authorization import Admin, require_viewer, required_capability_for_request
+from modelforge_api.api.authorization import (
+    BODY_SCOPED_CAPABILITY,
+    Admin,
+    require_viewer,
+    required_capability_for_request,
+)
 from modelforge_api.api.routes.agent import AgentIdentity
 from modelforge_api.db import get_session
+from modelforge_api.domain.openai_chat import (
+    ChatCompletion,
+    ChatCompletionChoice,
+    ChatCompletionRequest,
+    ChatResponseMessage,
+    ChatToolCall,
+    ChatUsage,
+    ModelCard,
+    ModelList,
+)
 from modelforge_api.domain.projects import ProjectConnectivityResponse
 from modelforge_api.domain.serving import (
     AgentServingJobCancellationAck,
     AgentServingJobCancellationCheck,
     AgentServingJobCancellationStatus,
+    AgentServingJobChunk,
     AgentServingJobComplete,
     AgentServingJobFailure,
     AgentServingJobLease,
@@ -66,6 +88,7 @@ from modelforge_api.domain.serving import (
 )
 from modelforge_api.persistence.models import ServiceClient
 from modelforge_api.services.audit import AuditContext, AuditWriter
+from modelforge_api.services.chat_capabilities import chat_capability
 from modelforge_api.services.manifest_registry import ManifestRegistry, get_manifest_registry
 from modelforge_api.services.serving import (
     CapabilityAuthenticationEvidence,
@@ -84,7 +107,9 @@ def payload_store() -> RedisPayloadStore:
 
 
 def get_serving_service(
-    session: Annotated[Session, Depends(get_session)],
+    # Request scope: the session closes after the response is sent, so a streamed chat answer
+    # keeps it for as long as its generator runs (FastAPI's default, pinned here on purpose).
+    session: Annotated[Session, Depends(get_session, scope="request")],
     settings: Annotated[Settings, Depends(get_settings)],
     manifests: Annotated[ManifestRegistry, Depends(get_manifest_registry)],
 ) -> ServingService:
@@ -684,6 +709,162 @@ def openai_embeddings(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ChatCredential:
+    """A credential proven project-bound before the body; the capability check comes later."""
+
+    evidence: CapabilityAuthenticationEvidence
+    authorization: str | None
+
+
+def authenticate_chat_client(
+    request: Request,
+    service: Service,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> ChatCredential:
+    evidence = getattr(request.state, "capability_authentication", None)
+    if not isinstance(evidence, CapabilityAuthenticationEvidence):
+        evidence = service.authenticate_with_evidence(authorization, BODY_SCOPED_CAPABILITY)[1]
+    return ChatCredential(evidence, authorization)
+
+
+ChatClient = Annotated[ChatCredential, Depends(authenticate_chat_client)]
+
+
+@router.get("/v1/models", response_model=ModelList)
+def openai_models(service: Service, credential: ChatClient) -> ModelList:
+    client = service.authorize_chat_client(credential.evidence, credential.authorization)
+    return ModelList(data=[ModelCard(id=key) for key in service.chat_models_for(client)])
+
+
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def _provenance_headers(request_id: uuid.UUID, identity: dict[str, str]) -> dict[str, str]:
+    """Which deployment answered; the concrete model key stays out of the response entirely."""
+
+    return {
+        "X-ModelForge-Request-Id": str(request_id),
+        "X-ModelForge-Deployment": identity["deployment_id"],
+        "X-ModelForge-Model-Revision": identity["model_revision"],
+        "X-ModelForge-Artifact-Digest": identity["artifact_digest"],
+    }
+
+
+def _cold_load_header(cold: bool) -> dict[str, str]:
+    """Whether this request waited for the model to load from disk."""
+
+    return {"X-ModelForge-Cold-Load": "true" if cold else "false"}
+
+
+class _ChatEventStream(StreamingResponse):
+    """Server-sent events from a primed sync generator that is always closed.
+
+    Starlette iterates a sync iterator in a threadpool but never closes it when the client
+    leaves. Closing it here runs `stream_chat`'s cancellation (worker job cancelled, GPU lease
+    and residency counter released) on every exit: completed, failed or disconnected. A `next()`
+    already running in a thread is waited for (not abandoned), so the close never races it.
+    """
+
+    def __init__(self, first: bytes, frames: Iterator[bytes], headers: dict[str, str]) -> None:
+        self._frames = frames
+        super().__init__(
+            self._relay(first, frames), media_type="text/event-stream", headers=headers
+        )
+
+    @staticmethod
+    async def _relay(first: bytes, frames: Iterator[bytes]) -> AsyncIterator[bytes]:
+        yield first
+        while True:
+            frame = await anyio.to_thread.run_sync(next, frames, None)
+            if frame is None:
+                return
+            yield frame
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            close = getattr(self._frames, "close", None)
+            if close is not None:
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(close)
+
+
+@router.post("/v1/chat/completions", response_model=ChatCompletion)
+def openai_chat_completions(
+    payload: ChatCompletionRequest,
+    service: Service,
+    credential: ChatClient,
+) -> Response:
+    capability = chat_capability(service.manifests, payload.model)
+    if capability is None:
+        # The caller's own `model` is not echoed: it may be a concrete model name.
+        raise ServingError(404, "CAPABILITY_NOT_FOUND", "model is not a chat capability")
+    client = service.authorize_chat(credential.evidence, credential.authorization, payload.model)
+    payload.validate_for(capability)
+    if payload.stream:
+        opened: dict[str, Any] = {}
+
+        def on_open(request_id: uuid.UUID, identity: dict[str, str]) -> None:
+            opened["headers"] = _provenance_headers(request_id, identity)
+
+        def on_cold(cold: bool) -> None:
+            opened["cold"] = _cold_load_header(cold)
+
+        frames = service.stream_chat(
+            payload, client, capability, on_open=on_open, on_cold=on_cold
+        )
+        # Prime the generator: a failure before any output is still a plain HTTP error status.
+        # (A capacity wait here can last up to gateway_queue_timeout_seconds with no bytes sent.)
+        first = next(frames)
+        try:
+            # The load decision precedes every frame, so the cold-load header is known here;
+            # it is omitted rather than guessed if it ever is not.
+            return _ChatEventStream(
+                first,
+                frames,
+                {**_SSE_HEADERS, **opened["headers"], **opened.get("cold", {})},
+            )
+        except BaseException:
+            # The response never took the generator: close it here, or its GPU lease and
+            # residency counter stay held until the lease expires.
+            frames.close()  # type: ignore[attr-defined]
+            raise
+    result = service.invoke_chat(payload, client, capability)
+    completion = ChatCompletion(
+        id=f"chatcmpl-{result.request_id.hex}",
+        created=int(time.time()),
+        model=payload.model,
+        choices=[
+            ChatCompletionChoice(
+                index=0,
+                message=ChatResponseMessage(
+                    content=result.content,
+                    tool_calls=[ChatToolCall.model_validate(call) for call in result.tool_calls]
+                    or None,
+                ),
+                finish_reason=result.finish_reason,
+            )
+        ],
+        usage=ChatUsage(
+            prompt_tokens=result.usage.input_tokens,
+            completion_tokens=result.usage.output_tokens,
+            total_tokens=result.usage.input_tokens + result.usage.output_tokens,
+        ),
+    )
+    body = completion.model_dump(mode="json")
+    if body["choices"][0]["message"]["tool_calls"] is None:
+        del body["choices"][0]["message"]["tool_calls"]
+    return JSONResponse(
+        body,
+        headers={
+            **_provenance_headers(result.request_id, result.identity),
+            **_cold_load_header(result.cold),
+        },
+    )
+
+
 @router.get(
     "/api/v1/agent/serving-jobs/next",
     response_model=AgentServingJobLease | None,
@@ -719,6 +900,22 @@ def fail_serving_job(
     _credential, node = identity
     service.fail_job(job_id, node, request)
     return {"status": "accepted"}
+
+
+@router.post(
+    "/api/v1/agent/serving-jobs/{job_id}/chunks",
+    response_model=AgentServingJobCancellationStatus,
+)
+def append_serving_job_chunk(
+    job_id: uuid.UUID,
+    request: AgentServingJobChunk,
+    service: Service,
+    identity: AgentIdentity,
+) -> AgentServingJobCancellationStatus:
+    """Store one streamed delta; the answer says whether the job was cancelled meanwhile."""
+
+    _credential, node = identity
+    return service.append_job_chunk(job_id, node, request)
 
 
 @router.post(

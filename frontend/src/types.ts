@@ -356,6 +356,8 @@ export interface SchedulerBudget {
   schedulable_free_vram_bytes: number; pressure: boolean;
   pressure_state: "NORMAL" | "ELEVATED" | "HIGH" | "CRITICAL";
   attribution_confidence: "KNOWN" | "ESTIMATED" | "UNKNOWN";
+  observation_state?: "MEASURED" | "STALE" | "UNAVAILABLE" | "CLOCK_SKEW";
+  observed_free_vram_bytes?: number | null; telemetry_stale_after_seconds?: number | null;
   invariant_delta_bytes: number; policy_revision: string; observed_at?: string | null;
 }
 export interface PlacementPlan {

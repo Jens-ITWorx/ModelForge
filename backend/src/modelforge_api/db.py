@@ -26,8 +26,17 @@ def rows_affected(result: Result[Any]) -> int:
 
 
 def build_engine(database_url: str | None = None) -> Engine:
-    url = database_url or get_settings().database_url
-    return register_application_engine(create_engine(url, pool_pre_ping=True))
+    settings = get_settings()
+    url = database_url or settings.database_url
+    pool: dict[str, int] = {}
+    if not url.startswith("sqlite"):
+        # Explicit, so a deployment can size it (MODELFORGE_DATABASE_POOL_SIZE and
+        # MODELFORGE_DATABASE_MAX_OVERFLOW); SQLite's own pools take no size.
+        pool = {
+            "pool_size": settings.database_pool_size,
+            "max_overflow": settings.database_max_overflow,
+        }
+    return register_application_engine(create_engine(url, pool_pre_ping=True, **pool))
 
 
 engine = build_engine()

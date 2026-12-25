@@ -55,7 +55,8 @@ passed before promotion, as recorded in `docs/quality/APPOPS_ASSISTANT_BACKPORT.
 This is a hardware and task fit decision, not a claim
 that Qwen3.5 is the newest Qwen generation. The current official Qwen3.6 packages exceed the
 available GPU budget; custom installed aliases do not establish their upstream identity.
-The current small Gemma4 package adds projector/draft layers unsupported by this text importer.
+Gemma4 packages add projector/draft layers; staging and import record them as extra verified
+GGUF weights beside the primary `model.gguf`, which remains the profile identity.
 Sources checked 2026-10-01: [Qwen3.5 4B](https://ollama.com/library/qwen3.5:4b),
 [Qwen3.6 packages](https://ollama.com/library/qwen3.6/tags), and
 [Gemma4 E2B package](https://ollama.com/library/gemma4:e2b-it-q4_K_M).
@@ -92,12 +93,27 @@ exclude it from automatic image updates. Create the network `modelforge_shared_o
 the shared Ollama to it and merge `docker-compose.shared-ollama.yml` with the existing worker
 deployment. Import each approved model into the shared Ollama as its digest-named alias
 `modelforge-<manifest_digest>:approved` with an unchanged manifest (for an installed source model
-`ollama cp <source-tag> modelforge-<digest>:approved`, then confirm the alias digest). The adapter
+`ollama cp <source-tag> modelforge-<digest>:approved`, then confirm the alias digest). Each resident
+alias has exactly one owner, so a second capability on the same model gets its own labelled alias,
+`modelforge-<digest>-<label>:approved` (label: lowercase letter, then up to 23 lowercase letters or
+digits; for example `-fast`), created the same way and named in its own runtime profile. Creating an
+experiment or promotion for a capability on an alias that another capability's stable deployment or
+active experiment uses is refused with `OLLAMA_ALIAS_SHARED`. The adapter
 claims and unloads only that alias, accepts other applications' models beside it and loads with a
 bounded `keep_alive` of 30 minutes. Set `MODELFORGE_OLLAMA_DEFAULT_MODEL` (on GPU Node `gemma4:12b`) so
 the worker keeps the host default model loaded while the GPU has room and lets it yield to other GPU
 work, including the assistant's own load, and to host memory pressure (`MemAvailable` below 8 GiB; back
 only when 12 GiB remain after loading it, not within 10 minutes) ([ADR 0062](../architecture/adr/0062-ollama-default-model.md)).
+
+Unload every resident deployment before restarting the runtime worker. A new worker instance cannot
+prove it owns a model the previous instance left in Ollama: the control plane marks a warm chat
+deployment `failed` with `RESIDENCY_OWNERSHIP_UNKNOWN`, the gateway answers 503
+`RESIDENCY_UNCERTAIN`, and the still-resident alias refuses its next load. Only the worker that
+loaded the alias can drop it, so a worker rollout quiesces work, sends
+`POST /api/v1/admin/capability-deployments/{id}/unload` for each deployment that is not cold, waits
+until all are cold and no serving job is active, and only then restarts the worker. A residency that
+still comes back uncertain (a request that loaded between unload and restart) needs the same unload
+once Ollama has dropped the alias. `keep_warm` deployments load again on their next request.
 Check the resulting Compose service boundaries without dumping its credential-bearing resolved
 environment.
 

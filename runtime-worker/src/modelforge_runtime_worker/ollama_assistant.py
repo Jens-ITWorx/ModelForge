@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import ipaddress
 import json
 import math
 import os
 import platform
 import re
+import secrets
 import time
+from collections.abc import Callable, Iterator
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
@@ -65,6 +69,42 @@ class _NoRedirect(HTTPRedirectHandler):
 # own 15-minute idle retention, so ModelForge's explicit unload stays the normal path, while a
 # worker that disappears can no longer pin the shared GPU indefinitely (keep_alive -1).
 OLLAMA_KEEP_ALIVE = "30m"
+# A chat request may cold-load a model from disk (77 s measured) and then generate; it stays within
+# the 180 s chat deadline and the 210 s chat job lease. For a stream this bounds every single read.
+OLLAMA_CHAT_TIMEOUT_SECONDS = 170
+# Loading the approved alias (probe and deployment load) reads the whole model from disk. On GPU Node
+# the model pool reads about 20-25 MB/s when it is nearly full, so a 7.4 GB 12B model needs about
+# 5 minutes cold (2026-12-22); a shorter bound aborted every attempt and Ollama never finished. The
+# bound stays below the 330 s lease of a load job, so a slow load fails here before its lease
+# expires.
+OLLAMA_LOAD_TIMEOUT_SECONDS = 300
+# A streamed generation is also bounded in total by the 180 s chat deadline: past it the worker
+# stops reading, closes the stream (which stops Ollama) and fails the request with
+# GENERATION_TIMEOUT. An Ollama that stops answering trips the per-read timeout instead
+# (RUNTIME_UNAVAILABLE, fail closed).
+OLLAMA_CHAT_STREAM_DEADLINE_SECONDS = 180
+_stream_clock = time.monotonic
+OLLAMA_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024
+_OLLAMA_ROUTES = frozenset({"/api/tags", "/api/ps", "/api/version", "/api/chat", "/api/generate"})
+_CHAT_PAYLOAD_KEYS = frozenset(
+    {
+        "kind",
+        "messages",
+        "tools",
+        "tool_choice",
+        "response_format",
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "stop",
+        "stream",
+        "stream_ref",
+    }
+)
+_CHAT_ROLES = frozenset({"system", "user", "assistant", "tool"})
+_CHAT_CONTEXT_MARGIN_TOKENS = 512
+_CHAT_MAX_CONTENT_CHARS = 65536
+_CHAT_MAX_TOOL_CALLS = 32
 
 
 class OllamaAssistantAdapter(SentenceTransformersAdapter):
@@ -96,10 +136,9 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
             )
         parameters = profile.get("launch_parameters", {})
         identity_keys = {"ollama_model", "ollama_manifest_digest"}
-        if (
-            not isinstance(parameters, dict)
-            or not identity_keys <= set(parameters) <= identity_keys | {"ollama_think"}
-        ):
+        if not isinstance(parameters, dict) or not identity_keys <= set(
+            parameters
+        ) <= identity_keys | {"ollama_think"}:
             raise ProbeFailure(
                 "RUNTIME_INCOMPATIBLE",
                 "Ollama launch parameters require exact identity and optional thinking mode",
@@ -118,10 +157,9 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
             raise ProbeFailure("RUNTIME_INCOMPATIBLE", "full Ollama manifest digest is required")
         if not re.fullmatch(r"[a-f0-9]{64}", str(profile.get("artifact_sha256", ""))):
             raise ProbeFailure("RUNTIME_INCOMPATIBLE", "verified GGUF artifact digest is required")
-        if (
-            parameters["ollama_model"]
-            != "modelforge-" + parameters["ollama_manifest_digest"] + ":approved"
-        ):
+        # The digest alias, optionally labelled so each capability on a model owns its own alias.
+        alias = "modelforge-" + parameters["ollama_manifest_digest"] + r"(-[a-z][a-z0-9]{0,23})?"
+        if not re.fullmatch(alias + ":approved", str(parameters["ollama_model"])):
             raise ProbeFailure(
                 "RUNTIME_INCOMPATIBLE", "digest-derived immutable model alias is required"
             )
@@ -132,28 +170,81 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
     def prepare(self) -> None:
         self.origin = local_ollama_origin()
 
-    def _request(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        if path not in {"/api/tags", "/api/ps", "/api/version", "/api/chat", "/api/generate"}:
+    def _ollama_request(self, path: str, payload: dict[str, Any] | None) -> Request:
+        if path not in _OLLAMA_ROUTES:
             raise ProbeFailure("RUNTIME_INCOMPATIBLE", "Ollama route is not allowlisted")
-        request = Request(  # noqa: S310 - prepare validates private HTTP; path is allowlisted above.
+        return Request(  # noqa: S310 - prepare validates private HTTP; path is allowlisted above.
             self.origin + path,
             data=json.dumps(payload).encode() if payload is not None else None,
             headers={"Content-Type": "application/json"},
             method="POST" if payload is not None else "GET",
         )
+
+    def _request(
+        self,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        timeout: float = 55,
+        chat: bool = False,
+    ) -> dict[str, Any]:
+        """One bounded Ollama request. With `chat`, an HTTP 400 is the caller's request, not
+        the runtime: Ollama refused a client tool schema or format (INVALID_INPUT)."""
+
+        request = self._ollama_request(path, payload)
         try:
-            with self._opener.open(request, timeout=55) as response:
-                raw = response.read(4 * 1024 * 1024 + 1)
-            if len(raw) > 4 * 1024 * 1024:
+            with self._opener.open(request, timeout=timeout) as response:
+                raw = response.read(OLLAMA_RESPONSE_LIMIT_BYTES + 1)
+            if len(raw) > OLLAMA_RESPONSE_LIMIT_BYTES:
                 raise ProbeFailure("INVALID_OUTPUT", "Ollama response exceeds the runtime budget")
             value = json.loads(raw)
-        except (HTTPError, URLError, TimeoutError, OSError, HTTPException, ValueError):
+        except HTTPError as exc:
+            raise _ollama_http_failure(exc, chat) from None
+        except (URLError, TimeoutError, OSError, HTTPException, ValueError):
             raise ProbeFailure("RUNTIME_UNAVAILABLE", "local Ollama request failed") from None
         if not isinstance(value, dict):
             raise ProbeFailure("INVALID_OUTPUT", "Ollama response must be an object")
         return value
 
-    def _assert_identity(self) -> None:
+    def _request_stream(self, path: str, payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        """NDJSON objects from a streaming Ollama request, under the same rules as `_request`.
+
+        Same route allowlist, the same proxy-free and redirect-refusing opener, and the same 4 MiB
+        budget, counted over the whole stream. Only chat streams, so an HTTP 400 is INVALID_INPUT.
+        """
+
+        request = self._ollama_request(path, payload)
+        try:
+            with self._opener.open(request, timeout=OLLAMA_CHAT_TIMEOUT_SECONDS) as response:
+                total = 0
+                while True:
+                    line = response.readline(OLLAMA_RESPONSE_LIMIT_BYTES + 1 - total)
+                    if not line:
+                        return
+                    total += len(line)
+                    if total > OLLAMA_RESPONSE_LIMIT_BYTES:
+                        raise ProbeFailure(
+                            "INVALID_OUTPUT", "Ollama response exceeds the runtime budget"
+                        )
+                    if not line.strip():
+                        continue
+                    value = json.loads(line)
+                    if not isinstance(value, dict):
+                        raise ProbeFailure("INVALID_OUTPUT", "Ollama stream line must be an object")
+                    yield value
+        except HTTPError as exc:
+            raise _ollama_http_failure(exc, chat=True) from None
+        except (URLError, TimeoutError, OSError, HTTPException, ValueError):
+            raise ProbeFailure("RUNTIME_UNAVAILABLE", "local Ollama request failed") from None
+
+    def _assert_identity(self, *, release: bool = False) -> None:
+        """The approved Ollama version and manifest must be in place before a load or a request.
+
+        Releasing needs neither: after an Ollama upgrade a deployment approved on the old version
+        could otherwise never be unloaded, and its residency stayed failed for good. A release
+        still only touches an alias that `_resident` finds with the approved manifest digest.
+        """
+        if release:
+            return
         if (
             self.expected_version
             and self._request("/api/version").get("version") != self.expected_version
@@ -246,7 +337,7 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
         left untouched.
         """
         self.profile = profile
-        self._assert_identity()
+        self._assert_identity(release=True)
         self._owns_residency = self._resident() is not None
         self.unload()
 
@@ -273,6 +364,7 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
                     "keep_alive": OLLAMA_KEEP_ALIVE,
                     "options": {"num_ctx": int(profile["max_sequence_length"]), "num_gpu": 999},
                 },
+                timeout=OLLAMA_LOAD_TIMEOUT_SECONDS,
             )
             self._assert_identity()
             resident = self._resident()
@@ -291,6 +383,8 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
             raise
 
     def invoke_modality(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("kind") == "chat":
+            return self.invoke_chat(payload)
         if self.model is None:
             raise ProbeFailure("MODEL_LOAD_FAILED", "assistant model is not owned by this worker")
         messages = payload.get("messages")
@@ -371,6 +465,153 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
             "inference_time_ms": self.inference_latency_ms,
         }
 
+    def invoke_chat(
+        self,
+        payload: dict[str, Any],
+        on_delta: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """One OpenAI-shape chat completion on the approved alias, optionally streamed.
+
+        The input is refused with INPUT_TOO_LONG before any Ollama call when it cannot fit the
+        qualified context, and after the answer when Ollama's own prompt count shows it did not
+        fit (Ollama would otherwise truncate silently). Thinking output is never returned.
+        """
+
+        if self.model is None:
+            raise ProbeFailure("MODEL_LOAD_FAILED", "assistant model is not owned by this worker")
+        context = int(self.profile["max_sequence_length"])
+        messages, max_tokens = _validated_chat_payload(payload, context)
+        tools = _selected_tools(payload.get("tools"), payload.get("tool_choice"))
+        if (
+            _estimated_input_tokens(payload["messages"], payload.get("tools"))
+            + max_tokens
+            + _CHAT_CONTEXT_MARGIN_TOKENS
+            > context
+        ):
+            raise ProbeFailure("INPUT_TOO_LONG", "chat input exceeds the qualified context budget")
+        parameters = self.profile["launch_parameters"]
+        options: dict[str, Any] = {}
+        for name in ("temperature", "top_p"):
+            if payload.get(name) is not None:
+                options[name] = payload[name]
+        options["num_predict"] = max_tokens
+        stop = payload.get("stop")
+        if stop is not None:
+            options["stop"] = [stop] if isinstance(stop, str) else list(stop)
+        options["num_ctx"] = context
+        options["num_gpu"] = 999
+        body: dict[str, Any] = {
+            "model": parameters["ollama_model"],
+            "messages": messages,
+            "stream": on_delta is not None,
+            "think": parameters.get("ollama_think", False),
+            "keep_alive": OLLAMA_KEEP_ALIVE,
+            "options": options,
+        }
+        if tools:
+            body["tools"] = tools
+        response_format = payload.get("response_format")
+        if isinstance(response_format, dict) and response_format.get("type") == "json_object":
+            body["format"] = "json"
+        self._assert_identity()
+        # Tool-call ids are `call_<token>_<n>`: unique per answer, so a client that keeps a
+        # conversation never sees turn one's id again in turn two.
+        call_token = secrets.token_hex(4)
+        started = time.perf_counter()
+        if on_delta is None:
+            final = self._request("/api/chat", body, timeout=OLLAMA_CHAT_TIMEOUT_SECONDS, chat=True)
+            content = _chunk_content(final)
+            tool_calls = _openai_tool_calls(_chunk_tool_calls(final), 0, call_token)
+        else:
+            final, content, tool_calls = self._stream_chat(body, on_delta, call_token)
+        self._assert_identity()
+        if final.get("done") is not True or len(content) > _CHAT_MAX_CONTENT_CHARS:
+            raise ProbeFailure(
+                "INVALID_OUTPUT", "assistant did not return a completed bounded answer"
+            )
+        input_tokens = final.get("prompt_eval_count", 0)
+        output_tokens = final.get("eval_count")
+        if (
+            type(input_tokens) is not int
+            or input_tokens < 0
+            or type(output_tokens) is not int
+            or not 0 <= output_tokens <= max_tokens
+        ):
+            raise ProbeFailure("INVALID_OUTPUT", "assistant usage is invalid")
+        if input_tokens + max_tokens > context:
+            raise ProbeFailure(
+                "INPUT_TOO_LONG",
+                "chat input did not fit the qualified context and may be truncated",
+            )
+        tool_choice = payload.get("tool_choice")
+        tool_required = tool_choice == "required" or isinstance(tool_choice, dict)
+        if tools and tool_required and not tool_calls:
+            raise ProbeFailure(
+                "MODEL_OUTPUT_REJECTED", "assistant did not return the required tool call"
+            )
+        if tool_calls:
+            finish_reason = "tool_calls"
+        elif final.get("done_reason") == "length":
+            finish_reason = "length"
+        else:
+            finish_reason = "stop"
+        self.inference_latency_ms = (time.perf_counter() - started) * 1000
+        self.during = self._sample()
+        return {
+            "output_type": "chat_completion",
+            "content": None if tool_calls and not content else content,
+            "tool_calls": tool_calls,
+            "finish_reason": finish_reason,
+            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+            "inference_time_ms": self.inference_latency_ms,
+        }
+
+    def _stream_chat(
+        self,
+        body: dict[str, Any],
+        on_delta: Callable[[dict[str, Any]], None],
+        call_token: str,
+    ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
+        parts: list[str] = []
+        size = 0
+        tool_calls: list[dict[str, Any]] = []
+        stream = self._request_stream("/api/chat", body)
+        started = _stream_clock()
+        try:
+            for chunk in stream:
+                if _stream_clock() - started >= OLLAMA_CHAT_STREAM_DEADLINE_SECONDS:
+                    raise ProbeFailure(
+                        "GENERATION_TIMEOUT", "streamed generation exceeded the chat deadline"
+                    )
+                piece = _chunk_content(chunk)
+                if piece:
+                    size += len(piece)
+                    if size > _CHAT_MAX_CONTENT_CHARS:
+                        raise ProbeFailure(
+                            "INVALID_OUTPUT", "assistant answer exceeds the bounded size"
+                        )
+                    parts.append(piece)
+                    on_delta({"content": piece})
+                calls = _openai_tool_calls(_chunk_tool_calls(chunk), len(tool_calls), call_token)
+                if calls:
+                    tool_calls.extend(calls)
+                    on_delta(
+                        {
+                            "tool_calls": [
+                                {"index": len(tool_calls) - len(calls) + offset, **call}
+                                for offset, call in enumerate(calls)
+                            ]
+                        }
+                    )
+                if chunk.get("done") is True:
+                    return chunk, "".join(parts), tool_calls
+        finally:
+            # Closing the generator closes the HTTP response, which stops generation in Ollama.
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+        raise ProbeFailure("INVALID_OUTPUT", "assistant stream ended before completion")
+
     def probe(self, probe_input: str) -> dict[str, Any]:
         result = self.invoke_modality(
             {
@@ -402,7 +643,7 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
 
     def unload(self) -> None:
         if self._owns_residency:
-            self._assert_identity()
+            self._assert_identity(release=True)
             # Ollama may already have dropped the alias (restart, keep_alive expiry). Sending the
             # keep_alive=0 request then would load the model onto the shared GPU just to unload it.
             if self._resident() is None:
@@ -441,3 +682,216 @@ class OllamaAssistantAdapter(SentenceTransformersAdapter):
             "transport": "shared_local_ollama",
             "process_vram_source": "dedicated_ollama_reported_residency",
         }
+
+
+def _vision_message(parts: list[Any]) -> dict[str, Any]:
+    from PIL import Image
+
+    try:
+        by_type = {p["type"]: p for p in parts}
+        prompt = by_type["text"]["text"]
+        url = by_type["image_url"]["image_url"]["url"]
+        if not isinstance(prompt, str) or not 1 <= len(prompt) <= 2048:
+            raise ValueError
+        if not isinstance(url, str) or len(url) > 8388608:
+            raise ValueError
+        header, _, data = url.partition(",")
+        fmt = {"data:image/png;base64": "PNG", "data:image/jpeg;base64": "JPEG"}[header]
+        raw = base64.b64decode(data, validate=True)
+        with Image.open(io.BytesIO(raw), formats=[fmt]) as im:
+            if max(im.size) > 4096 or getattr(im, "n_frames", 1) != 1:
+                raise ValueError
+            im.load()
+    except (OSError, KeyError, TypeError, ValueError, Image.DecompressionBombError):
+        raise ProbeFailure("INVALID_INPUT", "invalid inline screenshot") from None
+    return {"role": "user", "content": prompt, "images": [data]}
+
+
+def _validated_chat_payload(
+    payload: dict[str, Any], context: int
+) -> tuple[list[dict[str, Any]], int]:
+    """Ollama-shape messages and the token limit, or INVALID_INPUT.
+
+    The API validated the OpenAI request; this re-checks the shape the worker relies on.
+    """
+
+    messages = payload.get("messages")
+    max_tokens = payload.get("max_tokens")
+    if (
+        payload.get("kind") != "chat"
+        or set(payload) - _CHAT_PAYLOAD_KEYS
+        or not isinstance(messages, list)
+        or not 1 <= len(messages) <= 256
+        or type(max_tokens) is not int
+        or not 1 <= max_tokens <= context
+        or not _optional_number(payload.get("temperature"), 2)
+        or not _optional_number(payload.get("top_p"), 1)
+        or not (
+            payload.get("stop") is None
+            or isinstance(payload["stop"], str)
+            or (
+                isinstance(payload["stop"], list)
+                and len(payload["stop"]) <= 4
+                and all(isinstance(item, str) for item in payload["stop"])
+            )
+        )
+        or not (payload.get("tools") is None or isinstance(payload["tools"], list))
+    ):
+        raise ProbeFailure("INVALID_INPUT", "chat request violates the chat contract")
+    names: dict[str, str] = {}
+    converted: list[dict[str, Any]] = []
+    for item in messages:
+        if not isinstance(item, dict) or item.get("role") not in _CHAT_ROLES:
+            raise ProbeFailure("INVALID_INPUT", "chat message violates the chat contract")
+        content = item.get("content")
+        if isinstance(content, list):
+            if (
+                len(messages) != 1
+                or item["role"] != "user"
+                or payload.get("tools")
+                or payload.get("stream")
+                or len(content) != 2
+            ):
+                raise ProbeFailure("INVALID_INPUT", "invalid vision request")
+            converted.append(_vision_message(content))
+            continue
+        if not (content is None or isinstance(content, str)):
+            raise ProbeFailure("INVALID_INPUT", "chat message content must be text")
+        message: dict[str, Any] = {"role": item["role"], "content": content or ""}
+        calls = item.get("tool_calls")
+        if calls is not None and (item["role"] != "assistant" or not isinstance(calls, list)):
+            raise ProbeFailure("INVALID_INPUT", "tool_calls must be a list on assistant messages")
+        if calls:
+            message["tool_calls"] = [_ollama_tool_call(call, names) for call in calls]
+        if item["role"] == "tool":
+            name = item.get("name") or names.get(str(item.get("tool_call_id")))
+            if isinstance(name, str) and name:
+                message["tool_name"] = name
+        converted.append(message)
+    return converted, max_tokens
+
+
+def _optional_number(value: Any, maximum: float) -> bool:
+    return value is None or (
+        isinstance(value, (int, float))
+        and type(value) is not bool
+        and math.isfinite(value)
+        and 0 <= value <= maximum
+    )
+
+
+def _ollama_tool_call(call: Any, names: dict[str, str]) -> dict[str, Any]:
+    """An OpenAI history tool call in Ollama's shape: arguments as an object, not a string."""
+
+    function = call.get("function") if isinstance(call, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    arguments = function.get("arguments") if isinstance(function, dict) else None
+    try:
+        parsed = json.loads(arguments) if isinstance(arguments, str) else None
+    except ValueError:
+        parsed = None
+    if not isinstance(name, str) or not name or not isinstance(parsed, dict):
+        raise ProbeFailure("INVALID_INPUT", "chat tool call arguments must be a JSON object")
+    if isinstance(call.get("id"), str):
+        names[call["id"]] = name
+    return {"function": {"name": name, "arguments": parsed}}
+
+
+def _selected_tools(tools: Any, tool_choice: Any) -> list[Any]:
+    """Tools for Ollama, which has no tool_choice: none sends none, a named choice only that one."""
+
+    if not tools or tool_choice == "none":
+        return []
+    if isinstance(tool_choice, dict):
+        function = tool_choice.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+        chosen = [
+            tool
+            for tool in tools
+            if isinstance(tool, dict)
+            and isinstance(tool.get("function"), dict)
+            and tool["function"].get("name") == name
+        ]
+        if not chosen:
+            raise ProbeFailure("INVALID_INPUT", "chosen tool is not among the offered tools")
+        return chosen
+    return list(tools)
+
+
+def _estimated_input_tokens(messages: list[dict[str, Any]], tools: Any) -> int:
+    """Conservative token estimate: two UTF-8 bytes per token, rounded up."""
+
+    size = 0
+    for item in messages:
+        if isinstance(item.get("content"), list):
+            size += 8192 + sum(
+                len(p["text"].encode()) for p in item["content"] if p["type"] == "text"
+            )
+        if isinstance(item.get("content"), str):
+            size += len(item["content"].encode())
+        for call in item.get("tool_calls") or []:
+            arguments = call.get("function", {}).get("arguments")
+            if isinstance(arguments, str):
+                size += len(arguments.encode())
+    if tools:
+        size += len(json.dumps(tools, separators=(",", ":")).encode())
+    return math.ceil(size / 2)
+
+
+def _chunk_content(chunk: dict[str, Any]) -> str:
+    message = chunk.get("message")
+    if message is None:
+        return ""
+    content = message.get("content", "") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise ProbeFailure("INVALID_OUTPUT", "assistant content must be text")
+    return content
+
+
+def _chunk_tool_calls(chunk: dict[str, Any]) -> list[Any]:
+    message = chunk.get("message")
+    calls = message.get("tool_calls") if isinstance(message, dict) else None
+    if calls is None:
+        return []
+    if not isinstance(calls, list):
+        raise ProbeFailure("INVALID_OUTPUT", "assistant tool calls must be a list")
+    return calls
+
+
+def _openai_tool_calls(calls: list[Any], first_index: int, call_token: str) -> list[dict[str, Any]]:
+    """Ollama tool calls (arguments as an object) in OpenAI form (arguments as a JSON string).
+
+    Ids are `call_<call_token>_<n>`, n counting the answer's calls from 0.
+    """
+
+    if first_index + len(calls) > _CHAT_MAX_TOOL_CALLS:
+        raise ProbeFailure("MODEL_OUTPUT_REJECTED", "assistant returned too many tool calls")
+    mapped: list[dict[str, Any]] = []
+    for offset, call in enumerate(calls):
+        function = call.get("function") if isinstance(call, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        arguments = function.get("arguments", {}) if isinstance(function, dict) else None
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                arguments = None
+        if not isinstance(name, str) or not 1 <= len(name) <= 64 or not isinstance(arguments, dict):
+            raise ProbeFailure("MODEL_OUTPUT_REJECTED", "assistant tool call is malformed")
+        mapped.append(
+            {
+                "id": f"call_{call_token}_{first_index + offset}",
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, separators=(",", ":")),
+                },
+            }
+        )
+    return mapped
+
+
+def _ollama_http_failure(exc: HTTPError, chat: bool) -> ProbeFailure:
+    if chat and exc.code == 400:
+        return ProbeFailure("INVALID_INPUT", "local Ollama refused the chat request as invalid")
+    return ProbeFailure("RUNTIME_UNAVAILABLE", "local Ollama request failed")

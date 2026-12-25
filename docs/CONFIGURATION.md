@@ -57,6 +57,8 @@ Losing the backup encryption key makes every existing backup unrecoverable. It i
 | `MODELFORGE_LOG_LEVEL` | string | `INFO` | no | public | Structured log level: DEBUG, INFO, WARNING or ERROR. |
 | `MODELFORGE_DATABASE_URL` | string | — | yes | secret | SQLAlchemy URL for the API's non-owner modelforge_runtime role. It may read the audit trail and execute the canonical append function, but cannot mutate audit tables directly. |
 | `MODELFORGE_MIGRATION_DATABASE_URL` | secret, optional | — | no | secret | SQLAlchemy URL for the non-superuser modelforge schema-owner role. Set only in the one-shot migration process; production API startup refuses when this secret is present. |
+| `MODELFORGE_DATABASE_POOL_SIZE` | integer | `5` | no | public | Connections the API keeps open to PostgreSQL. A gateway request waiting for a worker (up to the chat deadline) holds none while it sleeps, so this bounds concurrent database work, not concurrent requests. |
+| `MODELFORGE_DATABASE_MAX_OVERFLOW` | integer | `10` | no | public | Extra PostgreSQL connections the API may open above the pool size under a burst; they close again when returned. |
 | `MODELFORGE_REDIS_URL` | string | `redis://localhost:6379/0` | yes | internal | Redis URL for transient request payloads and queues. |
 | `MODELFORGE_CORS_ORIGINS` | string | `http://localhost:3000` | no | public | Comma-separated exact origins allowed to call the API from a browser. A wildcard is refused in production because requests are credentialed. |
 | `MODELFORGE_OPERATOR_IDENTITIES` | secret, optional | — | no | secret | Optional JSON array of named human identities with role, credential ID, SHA-256 key digest and timezone-aware expiry. Provision with scripts/operator_identity.py. Replace this deployment setting and recreate the API to rotate or revoke access. |
@@ -95,6 +97,7 @@ Losing the backup encryption key makes every existing backup unrecoverable. It i
 | `MODELFORGE_GATEWAY_MAX_INPUT_CHARACTERS` | integer | `8192` | no | public | Maximum characters per input item. |
 | `MODELFORGE_GATEWAY_MAX_PAYLOAD_BYTES` | integer | `65536` | no | public | Maximum accepted request body size. |
 | `MODELFORGE_GATEWAY_REQUEST_TIMEOUT_SECONDS` | integer | `45` | no | public | Total time a capability invocation may take. Must exceed the queue timeout. |
+| `MODELFORGE_GATEWAY_CHAT_REQUEST_TIMEOUT_SECONDS` | integer | `420` | no | public | Total time a chat capability invocation may take, including a cold model load. Must exceed the worker's 300 s Ollama load bound. |
 | `MODELFORGE_GATEWAY_QUEUE_TIMEOUT_SECONDS` | integer | `30` | no | public | How long a request may wait for capacity before rejection. |
 | `MODELFORGE_SERVING_JOB_LEASE_SECONDS` | integer | `120` | no | public | Lease held by a serving job before it is reclaimed. |
 | `MODELFORGE_SERVING_PAYLOAD_TTL_SECONDS` | integer | `120` | no | public | How long a request payload survives in Redis. |
@@ -184,7 +187,7 @@ Read by Compose, the Node Agent and the Runtime Worker rather than by the contro
 | `MODELFORGE_AGENT_CONTROL_PLANE_HOST_ADDRESS` | no | internal | Host address mapped for a private-CA deployment. |
 | `MODELFORGE_AGENT_CA_CERT_PATH` | no | public | Path to the private CA certificate the agent trusts. |
 | `MODELFORGE_RUNTIME_WORKER_ARTIFACT_ROOT` | no | public | Artifact root as the runtime worker sees it. |
-| `MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS` | no | public | Worker poll interval, in seconds. |
+| `MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS` | no | public | How often the worker asks for an operator-started runtime probe, in seconds (default 10). |
 | `MODELFORGE_SOURCE_COMMIT` | no | public | Source commit reported by the deployment. |
 | `MODELFORGE_SOURCE_REFERENCE` | no | public | Git reference reported by the deployment. |
 | `MODELFORGE_SOURCE_REPOSITORY` | no | public | Repository URL reported by the deployment. |

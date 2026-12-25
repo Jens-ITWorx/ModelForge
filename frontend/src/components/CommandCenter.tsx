@@ -1,53 +1,56 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  AlertTriangle, ArrowRight, Boxes, CheckCircle2, Clock3, FolderKanban, GitPullRequest, Plus, RefreshCw, Search,
-  Sparkles, Wrench,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock3, PanelBottomOpen, Plus, Sparkles } from "lucide-react";
 
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import { api } from "../lib/api";
-import { projectHealth } from "../lib/model-management";
-import { blockerLabel, capabilityLabel, environmentLabel, modelChangeStatusLabel, projectHealthLabel } from "../lib/user-language";
+import { buildChain, buildWorkList, type ChainLens } from "../lib/chain";
+import { formatDateTime, formatNumber, formatRelative, formatTime } from "../lib/format";
+import { Tick, useFreshIds, usePresence } from "../lib/motion";
+import { capabilityLabel, modelChangeStatusLabel, userErrorMessage } from "../lib/user-language";
 import type { ModelChangeCase, ProjectWorkspaceView } from "../model-management-types";
-import { navigation } from "../navigation";
-import type {
-  CapabilityDeployment, HardwareState, ModelSummary, ModelUpdateNotice, ProjectIntegration,
-  ProjectSummary, SchedulerBudget, SystemMetadata,
-} from "../types";
+import type { CapabilityDeployment, HardwareState, ModelSummary, ModelUpdateNotice, SchedulerBudget } from "../types";
+import { ChainInspector } from "./ChainInspector";
+import { ChainMap, LensBar } from "./ChainMap";
 import { ProjectOnboardingWizard } from "./ProjectOnboardingWizard";
-import { GpuResidencyCard } from "./GpuResidencyDrawer";
 
 type Props = {
   canCreateProject: boolean;
   modelTotal: number | null;
-  system: SystemMetadata | null;
   models: ModelSummary[];
-  projects: ProjectSummary[];
-  integrations: ProjectIntegration[];
   hardware: HardwareState | null;
   deployments: CapabilityDeployment[];
   budgets: SchedulerBudget[];
   deploymentsLoaded: boolean;
   budgetsLoaded: boolean;
-  pollError: string | null;
   lastUpdated: Date | null;
   refreshing: boolean;
   onRefresh: () => void | Promise<void>;
   onNavigate: (key: string, path?: string) => void;
+  /** Lets the shell's status strip and ambient light reflect a failed project-status load. */
+  onSummaryError?: (error: string | null) => void;
 };
 
 type ActivityItem = { id: string; at: string; text: string; projectKey: string };
+
+const WORKLIST_VISIBLE = 5;
+const ACTIVITY_VISIBLE = 4;
 
 export function CommandCenter(props: Props) {
   const [workspaceProjects, setWorkspaceProjects] = useState<ProjectWorkspaceView[]>([]);
   const [notices, setNotices] = useState<ModelUpdateNotice[]>([]);
   const [changes, setChanges] = useState<ModelChangeCase[]>([]);
-  const [query, setQuery] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(0);
-  const reloadSummary = useRef<() => void>(() => {});
   const [error, setError] = useState<string | null>(null);
+  const [lens, setLens] = useState<ChainLens>("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [summaryAt, setSummaryAt] = useState<Date | null>(null);
+  const [focusLaneIds, setFocusLaneIds] = useState<string[] | null>(null);
+  const reloadSummary = useRef<() => void>(() => {});
 
   useEffect(() => {
     let alive = true;
@@ -56,14 +59,16 @@ export function CommandCenter(props: Props) {
       if (pending) return;
       pending = true;
       try {
-        const [projects, updates, changes] = await Promise.all([api.projectWorkspace(), api.modelUpdateNotices(), api.modelChanges()]);
+        const [projects, updates, changeList] = await Promise.all([api.projectWorkspace(), api.modelUpdateNotices(), api.modelChanges()]);
         if (!alive) return;
         setWorkspaceProjects(projects);
         setNotices(updates);
-        setChanges(changes.items);
+        setChanges(changeList.items);
         setError(null);
+        setLoadedOnce(true);
+        setSummaryAt(new Date());
       } catch (cause) {
-        if (alive) setError(cause instanceof Error ? cause.message : "Het overzicht kon niet volledig worden geladen.");
+        if (alive) { setError(userErrorMessage(cause, "Het overzicht kon niet volledig worden geladen.")); setErrorDetail(cause instanceof Error ? cause.message : null); }
       } finally {
         pending = false;
         if (alive) setLoading(false);
@@ -74,28 +79,62 @@ export function CommandCenter(props: Props) {
     void loadSummary();
     return () => { alive = false; };
   }, [refreshIndex]);
-  useVisiblePolling(() => reloadSummary.current(), 60_000);
+  // Project status follows the strip's pace, so a failure surfaces within one strip cycle.
+  useVisiblePolling(() => reloadSummary.current(), 20_000);
+  const reportSummaryError = props.onSummaryError;
+  useEffect(() => { reportSummaryError?.(error); }, [error, reportSummaryError]);
+  useEffect(() => () => reportSummaryError?.(null), [reportSummaryError]);
+  // Recency ("recent gebruikt") is measured against the moment the data the chain is built from landed,
+  // so one poll means one chain build.
+  const now = useMemo(() => Date.now(), [workspaceProjects, changes, props.deployments, props.hardware, props.budgets, props.lastUpdated]);
+
+  // Closing the inspector returns focus to the node that opened it, so keyboard users keep their place.
+  const lastSelected = useRef<string | null>(null);
+  const closeInspector = useCallback(() => {
+    const id = lastSelected.current;
+    setSelectedId(null);
+    window.requestAnimationFrame(() => {
+      const target = id ? document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`) : null;
+      (target ?? document.querySelector<HTMLElement>(".chain-frame"))?.focus({ preventScroll: true });
+    });
+  }, []);
+  const select = useCallback((id: string | null) => {
+    if (id) lastSelected.current = id;
+    if (id) setSelectedId(id); else closeInspector();
+  }, [closeInspector]);
+
+  useEffect(() => {
+    if (!selectedId && !detailsOpen) return;
+    // Escape closes the innermost open layer first: the inspector, then the detail drawer.
+    const handler = (event: KeyboardEvent) => {
+      // A modal, or the session panel in the status strip, is the innermost layer and handles Escape itself.
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[aria-modal="true"], .strip-session[open]')) return;
+      if (selectedId) closeInspector(); else setDetailsOpen(false);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [selectedId, detailsOpen, closeInspector]);
 
   function refresh() {
     setRefreshIndex((index) => index + 1);
     void props.onRefresh();
   }
 
-  const summaryReady = !loading && !error;
+  const chain = useMemo(() => buildChain({
+    projects: workspaceProjects, deployments: props.deployments, deploymentsLoaded: props.deploymentsLoaded,
+    hardware: props.hardware, budgets: props.budgets, changes, now,
+  }), [workspaceProjects, props.deployments, props.deploymentsLoaded, props.hardware, props.budgets, changes, now]);
 
-  const newUpdates = notices.filter((notice) => notice.status === "new");
-  const openChanges = changes.filter((change) => !change.closed_at && !["checked", "rolled_back", "rejected"].includes(change.status));
-  const projectStates = workspaceProjects.map((project) => ({ project, health: projectHealth(project) }));
-  const healthyProjects = projectStates.filter((item) => item.health === "healthy").length;
-  const attentionProjects = projectStates.filter((item) => item.health !== "healthy");
+  const selectedNode = selectedId ? chain.nodes.get(selectedId) ?? null : null;
+  const inspector = usePresence(selectedNode);
+  const drawer = usePresence(detailsOpen ? true : null);
+  useEffect(() => { if (selectedId && !chain.nodes.has(selectedId)) closeInspector(); }, [chain, selectedId, closeInspector]);
 
-  const issues = useMemo(() => {
-    const seen = new Set<string>();
-    return workspaceProjects.flatMap((project) => project.requirements.flatMap((requirement) => requirement.blockers.map((message) => ({ project, requirement, message })))).filter((item) => {
-      const key = `${item.project.id}:${item.requirement.capability}:${blockerLabel(item.message)}`;
-      if (seen.has(key)) return false; seen.add(key); return true;
-    }).slice(0, 8);
-  }, [workspaceProjects]);
+  const newUpdates = useMemo(() => notices.filter((notice) => notice.status === "new"), [notices]);
+  const workItems = useMemo(() => buildWorkList(chain, workspaceProjects, newUpdates,
+    (modelId) => props.models.find((model) => model.id === modelId)?.display_name ?? null), [chain, workspaceProjects, newUpdates, props.models]);
+
+  const freshItems = useFreshIds(useMemo(() => workItems.map((item) => item.id), [workItems]));
 
   const activity = useMemo<ActivityItem[]>(() => {
     const clientActivity = workspaceProjects.flatMap((project) => project.clients.filter((client) => client.last_used_at).map((client) => ({ id: `client-${client.id}-${client.last_used_at}`, at: client.last_used_at as string, projectKey: project.key, text: `${project.name} gebruikte ${client.allowed_capabilities.map(capabilityLabel).join(", ")}` })));
@@ -103,77 +142,94 @@ export function CommandCenter(props: Props) {
     return [...clientActivity, ...changeActivity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 10);
   }, [workspaceProjects, changes]);
 
-  const search = query.trim().toLowerCase();
-  const projectResults = search ? workspaceProjects.filter((project) => [project.name, project.key, project.description, project.owner ?? "", ...project.requirements.map((item) => capabilityLabel(item.capability)), ...project.requirements.map((item) => item.serving_model?.display_name ?? "")].some((value) => value.toLowerCase().includes(search))).slice(0, 6) : [];
-  const modelResults = search ? props.models.filter((model) => [model.display_name, model.key, model.upstream_source].some((value) => value.toLowerCase().includes(search))).slice(0, 6) : [];
-  const changeResults = search ? changes.filter((change) => [change.project_name, capabilityLabel(change.capability), change.current.display_name ?? "", change.candidate?.display_name ?? "", modelChangeStatusLabel(change.status)].some((value) => value.toLowerCase().includes(search))).slice(0, 6) : [];
-  const screenResults = search ? navigation.filter((item) => [item.label, item.shortDescription, item.description, ...item.keywords].some((value) => value.toLowerCase().includes(search))).slice(0, 6) : [];
-  const hasSearchResults = projectResults.length + modelResults.length + changeResults.length + screenResults.length > 0;
+  function openHash(hash: string) { window.location.hash = hash.startsWith("#") ? hash.slice(1) : hash; }
 
-  function openHash(hash: string) { window.location.hash = hash.startsWith("#") ? hash.slice(1) : hash; setQuery(""); }
+  const summaryReady = loadedOnce;
+  // Source caveats live in the detail drawer; the drawer button carries a signal pip while any exist.
+  const detailNotes = [
+    ...(summaryReady && !props.deploymentsLoaded ? [props.deployments.length ? "Routegegevens konden niet worden bijgewerkt; de laatst bekende stand wordt getoond." : "Routegegevens zijn niet geladen; routes tonen alleen wat het project zelf meldt."] : []),
+    ...(summaryReady && !props.budgetsLoaded ? [props.budgets.length ? "Het GPU-plannerbudget kon niet worden bijgewerkt; de laatst bekende stand wordt getoond." : "Het GPU-plannerbudget is niet geladen."] : []),
+    ...(summaryReady && chain.counts.unboundRoutes ? [`${chain.counts.unboundRoutes} ${chain.counts.unboundRoutes === 1 ? "route is" : "routes zijn"} aan geen enkel project gekoppeld.`] : []),
+  ];
+  const emptyChain = <div className="chain-empty-copy">
+    <span className="micro-label">Nog geen projecten</span>
+    <p>Een project koppelt zijn AI-taken via een route aan een model en een GPU. Zodra er een project is, verschijnt die keten hier, met elke ontbrekende schakel zichtbaar.</p>
+    {props.canCreateProject ? <button type="button" className="primary-action" onClick={() => setWizardOpen(true)}>Eerste project instellen <ArrowRight size={14} /></button> : <p className="chain-empty-hint">Een operator of beheerder kan het eerste project aanmaken.</p>}
+  </div>;
 
   return <>
-    <div className="user-dashboard">
-      <section className="dashboard-search-section" aria-label="Alles zoeken">
-        <div className="dashboard-top-actions"><div className="global-search-box"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Zoek project, model, wijziging of functie…" aria-label="ModelForge doorzoeken" />{query ? <button className="quiet-action" onClick={() => setQuery("")}>Wissen</button> : null}</div>{props.canCreateProject ? <button className="primary-action" onClick={() => setWizardOpen(true)}><Plus size={15} />Nieuw project</button> : null}</div>
-        {search ? <div className="global-search-results" role="region" aria-label="Zoekresultaten">
-          {!hasSearchResults ? <div className="simple-empty"><Search size={18} /><div><strong>Geen resultaten</strong><p>Probeer een projectnaam, model, AI-taak of functie.</p></div></div> : null}
-          {projectResults.length ? <SearchGroup title="Projecten">{projectResults.map((project) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><FolderKanban size={15} /><span><strong>{project.name}</strong><small>{environmentLabel(project.environment)} · {project.requirements.length} {project.requirements.length === 1 ? "AI-taak" : "AI-taken"}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
-          {modelResults.length ? <SearchGroup title="Modellen">{modelResults.map((model) => <button key={model.id} onClick={() => openHash(`#/models/${model.id}`)}><Sparkles size={15} /><span><strong>{model.display_name}</strong><small>{model.upstream_source}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
-          {changeResults.length ? <SearchGroup title="Openstaande wijzigingen">{changeResults.map((change) => <button key={change.id} onClick={() => openHash(`#/changes/${change.id}`)}><Wrench size={15} /><span><strong>{change.project_name} · {capabilityLabel(change.capability)}</strong><small>{modelChangeStatusLabel(change.status)}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
-          {screenResults.length ? <SearchGroup title="Functies">{screenResults.map((item) => <button key={item.key} onClick={() => { props.onNavigate(item.key); setQuery(""); }}><item.icon size={15} /><span><strong>{item.label}</strong><small>{item.shortDescription}</small></span><ArrowRight size={14} /></button>)}</SearchGroup> : null}
+    <div className="forge-overview">
+      {error ? <div className="error-banner" role="alert"><strong>Projectstatus niet beschikbaar</strong><span title={errorDetail ?? undefined}>{error}{loadedOnce ? " De laatst geladen keten blijft zichtbaar." : ""}</span><button onClick={refresh}>Opnieuw proberen</button></div> : null}
+
+      {summaryReady && chain.counts.tasks ? <p className="overview-statement">{chainStatement(chain.counts.capacity, chain.counts.tasks)} <span>{workItems.length ? `${formatNumber(workItems.length)} ${workItems.length === 1 ? "punt wacht" : "punten wachten"} op jou.` : "Niets wacht op jou."}</span></p> : null}
+
+      <section className="forge-section chain-section" aria-labelledby="overview-chain-title">
+        <div className="section-head">
+          <div className="section-title">
+            <h2 id="overview-chain-title">Keten</h2>
+            {!summaryReady && loading ? <span className="section-meta">Keten laden…</span> : null}
+          </div>
+          <div className="section-tools">
+            {summaryReady && workspaceProjects.length ? <LensBar model={chain} lens={lens} onLens={(next) => { setLens(next); setFocusLaneIds(null); }} /> : null}
+            <button type="button" className={`icon-action text-action${detailNotes.length ? " has-signal" : ""}`} aria-expanded={detailsOpen} aria-controls="chain-details" title="Ketendetails: totalen, register en bronstatus" onClick={() => setDetailsOpen((value) => !value)}><PanelBottomOpen size={14} /><span>Details</span>{detailNotes.length ? <span className="signal-pip" aria-hidden="true" /> : null}</button>
+            {props.canCreateProject && summaryReady && workspaceProjects.length ? <button type="button" className="icon-action" aria-label="Nieuw project" title="Nieuw project" onClick={() => setWizardOpen(true)}><Plus size={14} /></button> : null}
+          </div>
+        </div>
+
+        {drawer.shown ? <div id="chain-details" className={`detail-drawer${drawer.leaving ? " leaving" : ""}`} role="region" aria-label="Ketendetails" inert={drawer.leaving || undefined}>
+          <dl>
+            <div><dt>Keten</dt><dd>{summaryReady ? `${formatNumber(chain.counts.projects)} projecten · ${formatNumber(chain.counts.tasks)} AI-taken · ${formatNumber(chain.counts.routes)} routes · ${formatNumber(chain.counts.models)} modellen · ${formatNumber(chain.counts.gpus)} GPU` : "nog niet bevestigd"}</dd></div>
+            <div><dt>Gebruik</dt><dd>{summaryReady ? `${formatNumber(chain.counts.live)} van ${formatNumber(chain.counts.tasks)} AI-taken recent gebruikt (laatste 5 min)` : "nog niet bevestigd"}</dd></div>
+            <div><dt>Register</dt><dd><button type="button" className="meta-link" onClick={() => props.onNavigate("models")}>{props.modelTotal === null ? "Modellen: nog niet bevestigd" : `${formatNumber(props.modelTotal)} modellen in register`}</button></dd></div>
+            <div><dt>Projectstatus</dt><dd>{summaryAt ? `bijgewerkt ${formatTime(summaryAt)}` : "nog niet geladen"} <button type="button" className="meta-link" disabled={props.refreshing} onClick={refresh}>{props.refreshing ? "Vernieuwen…" : "Vernieuwen"}</button></dd></div>
+            {detailNotes.map((note) => <div key={note} className="detail-note"><dt>Let op</dt><dd>{note}</dd></div>)}
+          </dl>
         </div> : null}
+
+        {summaryReady ? <div className={inspector.shown ? "chain-layout with-inspector" : "chain-layout"}>
+          <ChainMap model={chain} lens={lens} selectedId={selectedId} focusLaneIds={focusLaneIds} onSelect={select} empty={emptyChain} />
+          {inspector.shown ? <ChainInspector node={inspector.shown} model={chain} now={now} leaving={inspector.leaving} onSelect={select} onNavigate={props.onNavigate} onClose={closeInspector} /> : null}
+        </div> : loading ? <ChainSkeleton /> : <div className="chain-placeholder" role="status">De keten kan pas getoond worden wanneer de projectstatus geladen is. Projecten, modellen en hardware blijven bereikbaar via het menu.</div>}
       </section>
 
-      {summaryReady && props.canCreateProject && !workspaceProjects.length ? <section className="first-project-callout"><Sparkles size={22} /><div><h2>Maak je eerste project</h2><p>ModelForge begeleidt je van AI-taak en actief model tot applicatietoegang en verbindingstest.</p></div><button className="primary-action" onClick={() => setWizardOpen(true)}>Eerste project instellen <ArrowRight size={15} /></button></section> : null}
+      {summaryReady && (workspaceProjects.length || workItems.length) ? <div className="forge-split">
+        <section className="forge-section" aria-labelledby="overview-work-title">
+          <div className="section-head"><div className="section-title"><h2 id="overview-work-title">Werklijst</h2>{workItems.length > WORKLIST_VISIBLE ? <span className="section-meta"><Tick value={workItems.length} /> open</span> : null}</div></div>
+          {!workItems.length ? <div className="forge-empty ok"><CheckCircle2 size={16} aria-hidden="true" /><div><strong>Geen openstaande acties</strong></div></div>
+            : <ul className="work-list" onMouseLeave={() => setFocusLaneIds(null)}>
+              {workItems.slice(0, WORKLIST_VISIBLE).map((item) => <li key={item.id}>
+                <button type="button" className={`work-item kind-${item.kind}${freshItems.has(item.id) ? " fresh" : ""}`} onClick={() => openHash(item.hash)}
+                  onMouseEnter={() => setFocusLaneIds(item.laneIds.length ? item.laneIds : null)} onFocus={() => setFocusLaneIds(item.laneIds.length ? item.laneIds : null)} onBlur={() => setFocusLaneIds(null)}>
+                  {item.kind === "attention" || item.kind === "project" ? <AlertTriangle size={14} aria-hidden="true" /> : item.kind === "update" ? <Sparkles size={14} aria-hidden="true" /> : <Clock3 size={14} aria-hidden="true" />}
+                  <span><span className="work-line"><strong>{item.title}</strong>{item.context ? <span className="work-context">{item.context}</span> : null}</span><small>{item.detail}</small></span><ArrowRight size={13} aria-hidden="true" />
+                </button>
+              </li>)}
+              {workItems.length > WORKLIST_VISIBLE ? <li className="work-more"><button type="button" className="meta-link" onClick={() => props.onNavigate("projects")}>Nog {workItems.length - WORKLIST_VISIBLE} in Projecten</button></li> : null}
+            </ul>}
+        </section>
 
-      <section className="dashboard-kpis" aria-label="Samenvatting">
-        <Metric label="Projecten" icon={FolderKanban} value={summaryReady ? workspaceProjects.length : null} detail={`${healthyProjects} zonder actie`} onClick={() => props.onNavigate("projects")} />
-        <Metric label="Modellen" icon={Boxes} value={props.modelTotal} detail="in het register" onClick={() => props.onNavigate("models")} />
-        <Metric label="Updates" icon={RefreshCw} value={summaryReady ? newUpdates.length : null} detail={notices.length === 100 ? "in de laatste 100 meldingen" : "nieuw te bekijken"} onClick={() => props.onNavigate("discover")} />
-        <Metric label="Openstaande wijzigingen" icon={GitPullRequest} value={summaryReady ? openChanges.length : null} detail="in behandeling" onClick={() => { if (openChanges[0]) openHash(`#/changes/${openChanges[0].id}`); else props.onNavigate("projects"); }} />
-      </section>
-
-      <GpuResidencyCard hardware={props.hardware} deployments={props.deployments} deploymentsLoaded={props.deploymentsLoaded} budgets={props.budgets} budgetsLoaded={props.budgetsLoaded} projects={workspaceProjects} onNavigate={props.onNavigate} />
-
-      {error ? <div className="error-banner" role="alert"><strong>Projectstatus niet beschikbaar</strong><span>{error}</span><button onClick={refresh}>Opnieuw proberen</button></div> : null}
-      {loading ? <p role="status">Projectstatus laden…</p> : null}
-
-      {summaryReady ? <div className="dashboard-worklist">
-      <section className="dashboard-attention">
-        <div className="simple-section-heading"><div><h2>Aandachtspunten</h2></div></div>
-        {!issues.length && !attentionProjects.length && !newUpdates.length && !openChanges.length ? <div className="no-action-needed"><CheckCircle2 size={20} /><div><strong>Geen openstaande acties</strong><p>Er zijn geen acties in het geladen overzicht.</p></div></div> : <div className="dashboard-action-list">
-          {issues.map(({ project, requirement, message }) => <button key={`${project.id}:${requirement.id}:${message}`} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><AlertTriangle size={17} /><span><strong>{project.name} · {capabilityLabel(requirement.capability)}</strong><small>{blockerLabel(message)}</small></span><ArrowRight size={15} /></button>)}
-          {attentionProjects.filter(({ project }) => !issues.some((issue) => issue.project.id === project.id)).slice(0, 4).map(({ project, health }) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><AlertTriangle size={17} /><span><strong>{project.name}</strong><small>{projectHealthLabel(health)}</small></span><ArrowRight size={15} /></button>)}
-          {newUpdates.slice(0, 4).map((notice) => <button key={notice.id} onClick={() => props.onNavigate("discover")}><Sparkles size={17} /><span><strong>Nieuwe modelupdate beschikbaar</strong><small>{props.models.find((model) => model.id === notice.model_id)?.display_name ?? "Model"} · nog niet getest of actief</small></span><ArrowRight size={15} /></button>)}
-          {openChanges.slice(0, 4).map((change) => <button key={change.id} onClick={() => openHash(`#/changes/${change.id}`)}><Clock3 size={17} /><span><strong>{change.project_name} · {capabilityLabel(change.capability)}</strong><small>{change.next_action}</small></span><ArrowRight size={15} /></button>)}
-        </div>}
-      </section>
-
-      <section className="dashboard-projects">
-        <div className="simple-section-heading"><div><h2>Projectstatus</h2></div><button className="quiet-action" onClick={() => props.onNavigate("projects")}>Alle projecten <ArrowRight size={14} /></button></div>
-        {workspaceProjects.length === 0 ? <p>Er zijn nog geen projecten geregistreerd.</p> : null}
-        <div className="dashboard-project-grid">{projectStates.slice(0, 8).map(({ project, health }) => <button key={project.id} onClick={() => openHash(`#/projects/${encodeURIComponent(project.key)}`)}><div><strong>{project.name}</strong><small>{environmentLabel(project.environment)} · {project.requirements.length} {project.requirements.length === 1 ? "AI-taak" : "AI-taken"}</small></div><span className={`status-pill health-${health}`}>{health === "healthy" ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}{projectHealthLabel(health)}</span><p>{project.requirements.map((requirement) => requirement.serving_model?.display_name ?? capabilityLabel(requirement.capability)).slice(0, 3).join(" · ")}</p></button>)}</div>
-      </section>
-
+        <section className="forge-section" aria-labelledby="overview-activity-title">
+          <div className="section-head"><div className="section-title"><h2 id="overview-activity-title">Activiteit</h2></div></div>
+          {activity.length ? <ol className="activity-list">{activity.slice(0, ACTIVITY_VISIBLE).map((item) => <li key={item.id}><button type="button" onClick={() => openHash(`#/projects/${encodeURIComponent(item.projectKey)}`)}><time dateTime={item.at} title={formatDateTime(item.at)}>{formatRelative(item.at, now)}</time><span>{item.text}</span></button></li>)}</ol>
+            : <div className="forge-empty"><Clock3 size={16} aria-hidden="true" /><div><strong>Nog geen activiteit</strong></div></div>}
+        </section>
       </div> : null}
-      {summaryReady ? <section className="dashboard-activity"><div className="simple-section-heading"><div><h2>Recente activiteit</h2></div><button className="secondary-action" disabled={props.refreshing} onClick={refresh}>{props.refreshing ? "Vernieuwen…" : "Vernieuwen"}</button></div>{activity.length ? <ol>{activity.map((item) => <li key={item.id}><button onClick={() => openHash(`#/projects/${encodeURIComponent(item.projectKey)}`)}><Clock3 size={14} /><span><strong>{item.text}</strong><time>{new Date(item.at).toLocaleString()}</time></span></button></li>)}</ol> : <p>Nog geen recente projectactiviteit.</p>}</section> : null}
-
-      <details className="technical-details dashboard-platform-details"><summary>Platformstatus</summary><div className="simple-tech-grid"><div><dt>ModelForge</dt><dd>{props.system?.version ?? "onbekend"}</dd></div><div><dt>Compute-nodes</dt><dd>{props.hardware?.overview.node_count ?? "niet geladen"}</dd></div><div><dt>Deployments</dt><dd>{props.deploymentsLoaded ? props.deployments.length : "niet geladen"}</dd></div><div><dt>Schedulerbudgets</dt><dd>{props.budgetsLoaded ? props.budgets.length : "niet geladen"}</dd></div><div><dt>Integraties</dt><dd>{props.integrations.length}</dd></div><div><dt>Hardware bijgewerkt</dt><dd>{props.lastUpdated?.toLocaleString() ?? "nog niet"}</dd></div></div>{props.pollError ? <p>{props.pollError}</p> : null}</details>
     </div>
     {wizardOpen ? <ProjectOnboardingWizard onClose={() => setWizardOpen(false)} onCompleted={(project) => { setWizardOpen(false); window.location.hash = `#/projects/${encodeURIComponent(project.key)}`; }} /> : null}
   </>;
 }
 
-function Metric({ label, value, detail, icon: Icon, onClick }: {
-  label: string; value: number | null; detail: string; icon: typeof Boxes; onClick: () => void;
-}) {
-  return <button onClick={onClick}>
-    <span className="metric-label"><Icon size={16} aria-hidden="true" />{label}</span>
-    <strong>{value ?? "—"}</strong><small>{value === null ? "Nog niet bevestigd" : detail}</small>
-  </button>;
+/** The overview's opening line: how much of the chain is complete, in one sentence. */
+function chainStatement(connected: number, tasks: number): string {
+  if (tasks === 1) return connected ? "De AI-taak is verbonden met een GPU." : "De AI-taak is nog niet verbonden met een GPU.";
+  if (connected === tasks) return `Alle ${formatNumber(tasks)} AI-taken zijn verbonden met een GPU.`;
+  return `${formatNumber(connected)} van de ${formatNumber(tasks)} AI-taken ${connected === 1 ? "is" : "zijn"} verbonden met een GPU.`;
 }
 
-function SearchGroup({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="global-search-group"><h3>{title}</h3><div>{children}</div></section>;
+/** The loading state in the final layout: five columns of node placeholders, no spinner. */
+function ChainSkeleton() {
+  const rows = [3, 4, 3, 3, 1];
+  return <div className="chain-skeleton" role="status" aria-label="Keten laden">
+    {rows.flatMap((count, column) => Array.from({ length: count }, (_, row) => <span key={`${column}-${row}`} style={{ left: `calc(${column} * 20% + ${column ? 4 : 0}px)`, width: "calc(20% - 16px)", top: 40 + row * 62 + (4 - count) * 31 }} aria-hidden="true" />))}
+  </div>;
 }

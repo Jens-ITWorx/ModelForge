@@ -92,26 +92,26 @@ describe("M13 migration operator workspace", () => {
     render(<MigrationWorkspace />);
 
     await screen.findByText("266 / 607");
-    expect(screen.getByText("Current item progress").closest(".migration-fact")).toHaveTextContent("266 / 607");
-    expect(screen.getByText("Current migrations").closest(".migration-fact")).toHaveTextContent("2");
-    expect(screen.getByText("Current project-promotion eligible").closest(".migration-fact")).toHaveTextContent("0");
-    fireEvent.click(screen.getByRole("tab", { name: "plans" }));
+    expect(screen.getByText("Voortgang huidige items").closest(".migration-fact")).toHaveTextContent("266 / 607");
+    expect(screen.getByText("Huidige migraties").closest(".migration-fact")).toHaveTextContent("2");
+    expect(screen.getByText("Huidige projectpromotie mogelijk").closest(".migration-fact")).toHaveTextContent("0");
+    fireEvent.click(screen.getByRole("tab", { name: "plannen" }));
 
-    expect(await screen.findByRole("heading", { name: "Current migrations (2)" })).toBeInTheDocument();
-    expect(screen.getByText("Historical migrations (1)")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Huidige migraties (2)" })).toBeInTheDocument();
+    expect(screen.getByText("Historische migraties (1)")).toBeInTheDocument();
     const current = screen.getByRole("heading", { name: "rag_source_v1 → rag_shadow_v2" }).closest("article");
     const history = screen.getByText("archive_source → archive_target").closest("article");
     const committed = screen.getByRole("heading", { name: "committed_source → committed_target" }).closest("article");
-    expect(current).toHaveTextContent("Current migration");
-    expect(current).toHaveTextContent("Validation snapshot");
-    expect(history).toHaveTextContent("Historical record");
-    expect(history).toHaveTextContent("Read-only history");
-    expect(history).not.toHaveTextContent("Start/resume");
-    expect(history).not.toHaveTextContent("Cancel");
-    expect(committed).toHaveTextContent("Current migration");
-    expect(committed).toHaveTextContent("Rollback targetcommitted_source");
-    expect(committed).toHaveTextContent("30-day retention policy");
-    expect(committed).not.toHaveTextContent("Cancel");
+    expect(current).toHaveTextContent("Huidige migratie");
+    expect(current).toHaveTextContent("Validatiesnapshot");
+    expect(history).toHaveTextContent("Historisch record");
+    expect(history).toHaveTextContent("Geschiedenis (alleen lezen)");
+    expect(history).not.toHaveTextContent("Starten/hervatten");
+    expect(history).not.toHaveTextContent("Annuleren");
+    expect(committed).toHaveTextContent("Huidige migratie");
+    expect(committed).toHaveTextContent("Rollbackdoelcommitted_source");
+    expect(committed).toHaveTextContent("bewaarbeleid van 30 dagen");
+    expect(committed).not.toHaveTextContent("Annuleren");
   });
 
   it("keeps a selected historical plan visible and read-only for Quick Jump", async () => {
@@ -119,11 +119,11 @@ describe("M13 migration operator workspace", () => {
     setOperatorCredential("operator-test");
     render(<MigrationWorkspace targetPlanId="plan-old" />);
 
-    const target = await screen.findByText("QUICK JUMP TARGET");
-    expect(screen.getByRole("tab", { name: "plans" })).toHaveAttribute("aria-selected", "true");
-    expect(target.closest("article")).toHaveTextContent("Historical record");
+    const target = await screen.findByText("Snelsprongdoel");
+    expect(screen.getByRole("tab", { name: "plannen" })).toHaveAttribute("aria-selected", "true");
+    expect(target.closest("article")).toHaveTextContent("Historisch record");
     expect(target.closest("article")).toHaveTextContent("rag_source_v1 → rag_shadow_v2");
-    expect(target.closest("article")).not.toHaveTextContent("Start/resume");
+    expect(target.closest("article")).not.toHaveTextContent("Starten/hervatten");
   });
 
   it("surfaces missing validation and cutover evidence on plans requiring reconciliation", async () => {
@@ -134,16 +134,16 @@ describe("M13 migration operator workspace", () => {
     });
     setOperatorCredential("operator-test");
     render(<MigrationWorkspace />);
-    fireEvent.click(screen.getByRole("tab", { name: "plans" }));
+    fireEvent.click(screen.getByRole("tab", { name: "plannen" }));
 
     const card = (await screen.findByText("rag_source_v1 → rag_shadow_v2")).closest("article");
-    expect(card).toHaveTextContent("Reconciliation required");
-    expect(card).toHaveTextContent("Validation evidence not recorded");
-    expect(card).toHaveTextContent("Cutover journal not recorded");
-    expect(card).toHaveTextContent(/Rollback target\s*rag_source_v1/);
-    expect(card).not.toHaveTextContent("Start/resume");
-    expect(card).not.toHaveTextContent("Pause");
-    expect(card).not.toHaveTextContent("Cancel");
+    expect(card).toHaveTextContent("Afstemming vereist");
+    expect(card).toHaveTextContent("Validatiebewijs niet geregistreerd");
+    expect(card).toHaveTextContent("Cutover-journaal niet geregistreerd");
+    expect(card).toHaveTextContent(/Rollbackdoel\s*rag_source_v1/);
+    expect(card).not.toHaveTextContent("Starten/hervatten");
+    expect(card).not.toHaveTextContent("Pauzeren");
+    expect(card).not.toHaveTextContent("Annuleren");
   });
 
   it("does not present prior-generation evidence as current reconciliation context", async () => {
@@ -154,16 +154,16 @@ describe("M13 migration operator workspace", () => {
     });
     setOperatorCredential("operator-test");
     render(<MigrationWorkspace />);
-    fireEvent.click(screen.getByRole("tab", { name: "plans" }));
+    fireEvent.click(screen.getByRole("tab", { name: "plannen" }));
     const card = (await screen.findByRole("heading", { name: "rag_source_v1 → rag_shadow_v2" })).closest("article");
 
-    expect(card).toHaveTextContent("stale generation");
-    expect(card).toHaveTextContent("current plan generation is 2");
-    expect(card).toHaveTextContent("Latest cutover journal is from generation 1");
-    expect(card).toHaveTextContent("not proven pending reconciliation");
-    expect(card).toHaveTextContent("not currently eligible");
-    expect(card).not.toHaveTextContent("snapshot eligible");
-    expect(screen.getByRole("heading", { name: "Needs operator attention (1)" })).toBeInTheDocument();
+    expect(card).toHaveTextContent("verouderde generatie");
+    expect(card).toHaveTextContent("de huidige plangeneratie is 2");
+    expect(card).toHaveTextContent("Het laatste cutover-journaal hoort bij generatie 1");
+    expect(card).toHaveTextContent("niet bewezen in afwachting van afstemming");
+    expect(card).toHaveTextContent("momenteel niet mogelijk");
+    expect(card).not.toHaveTextContent("snapshot: mogelijk");
+    expect(screen.getByRole("heading", { name: "Aandacht van de operator nodig (1)" })).toBeInTheDocument();
   });
 
   it("waits for an explicit current-plan action and never mutates history", async () => {
@@ -175,36 +175,36 @@ describe("M13 migration operator workspace", () => {
     await screen.findByText("256 / 597");
     expect(requests.every((request) => request.method === "GET")).toBe(true);
 
-    fireEvent.click(screen.getByRole("tab", { name: "plans" }));
-    expect(await screen.findByRole("heading", { name: "Current migrations (1)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "plannen" }));
+    expect(await screen.findByRole("heading", { name: "Huidige migraties (1)" })).toBeInTheDocument();
     expect(requests.every((request) => request.method === "GET")).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Start/resume" }));
-    await screen.findByText("Background backfill explicitly started or resumed.");
+    fireEvent.click(screen.getByRole("button", { name: "Starten/hervatten" }));
+    await screen.findByText("Backfill op de achtergrond expliciet gestart of hervat.");
     await waitFor(() => expect(requests.some((request) => request.method === "POST" && request.url.endsWith("/plan-1/backfill/start"))).toBe(true));
     expect(requests.some((request) => request.method !== "GET" && request.url.includes("plan-old"))).toBe(false);
   });
 
   it("separates technical cutover from project-promotion eligibility", async () => {
     mockMigration(); render(<MigrationWorkspace />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load migrations" }));
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Migraties laden" }));
     await screen.findByText("256 / 597");
-    fireEvent.click(screen.getByRole("tab", { name: "validation" }));
-    expect(screen.getByText("technical pass")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "validatie" }));
+    expect(screen.getByText("technisch geslaagd")).toBeInTheDocument();
     expect(screen.getByText("external validation not satisfied")).toBeInTheDocument();
-    expect(screen.getByText("blocked")).toBeInTheDocument();
+    expect(screen.getByText("geblokkeerd")).toBeInTheDocument();
   });
 
   it("shows resumability, exact cutover identities, rollback timing and audit history", async () => {
     mockMigration(); render(<MigrationWorkspace />);
-    fireEvent.change(screen.getByLabelText("Operator API key"), { target: { value: "operator-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Load migrations" }));
-    await screen.findByText("256 / 597"); fireEvent.click(screen.getByRole("tab", { name: "plans" }));
-    expect(screen.getByRole("button", { name: "Start/resume" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("API-sleutel operator"), { target: { value: "operator-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Migraties laden" }));
+    await screen.findByText("256 / 597"); fireEvent.click(screen.getByRole("tab", { name: "plannen" }));
+    expect(screen.getByRole("button", { name: "Starten/hervatten" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "cutover" }));
-    expect(screen.getByText("3.2 ms")).toBeInTheDocument(); expect(screen.getByText("2.1 ms")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "history" }));
+    expect(screen.getByText("3,2 ms")).toBeInTheDocument(); expect(screen.getByText("2,1 ms")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "geschiedenis" }));
     expect(screen.getByText("interruption rehearsal")).toBeInTheDocument();
   });
 
@@ -213,7 +213,7 @@ describe("M13 migration operator workspace", () => {
     setOperatorCredential("operator-test");
     render(<MigrationWorkspace targetPlanId="missing-plan" />);
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/selected migration plan is not in the loaded index/i);
-    expect(screen.queryByText("QUICK JUMP TARGET")).not.toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(/geselecteerde migratieplan staat niet in de geladen index/i);
+    expect(screen.queryByText("Snelsprongdoel")).not.toBeInTheDocument();
   });
 });

@@ -10,24 +10,37 @@ import re
 import secrets
 import time
 import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from redis.exceptions import RedisError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from modelforge_api.api.authorization import BODY_SCOPED_CAPABILITY
 from modelforge_api.db import rows_affected
 from modelforge_api.domain.dispatch_context import DispatchContext
 from modelforge_api.domain.external_creative import EXCLUSIVE_CREATIVE_WORKLOADS
 from modelforge_api.domain.lab import LabEmbeddingInput, LabInput, LabPreflightRequest, LabTarget
+from modelforge_api.domain.openai_chat import (
+    CHAT_CONTEXT_MARGIN_TOKENS,
+    ChatCompletionChunk,
+    ChatCompletionChunkChoice,
+    ChatCompletionRequest,
+    ChatDelta,
+    ChatToolCall,
+    ChatUsage,
+    estimated_input_tokens,
+)
 from modelforge_api.domain.serving import (
     AgentServingJobCancellationAck,
     AgentServingJobCancellationCheck,
     AgentServingJobCancellationStatus,
+    AgentServingJobChunk,
     AgentServingJobComplete,
     AgentServingJobFailure,
     AgentServingJobLease,
@@ -35,6 +48,7 @@ from modelforge_api.domain.serving import (
     AgentServingStateReport,
     AssistantInvokeRequest,
     AssistantInvokeResponse,
+    AssistantUsage,
     CapabilityDeploymentResponse,
     CapabilityExperimentCreate,
     CapabilityExperimentResponse,
@@ -98,6 +112,7 @@ from modelforge_api.persistence.models import (
     ProjectBinding,
     ProjectFitEvidence,
     ResidencyAllocation,
+    RuntimeProfile,
     SchedulerAcceleratorState,
     SchedulerEviction,
     SchedulerPolicyRevision,
@@ -108,6 +123,12 @@ from modelforge_api.persistence.models import (
 )
 from modelforge_api.persistence.serving_repository import ServingRepository
 from modelforge_api.services.audit import AuditWriter
+from modelforge_api.services.chat_capabilities import (
+    ChatCapability,
+    chat_capabilities,
+    chat_capability,
+    is_chat_capability,
+)
 from modelforge_api.services.configuration_changes import resolve_serving_settings
 from modelforge_api.services.gpu_scheduler import (
     AccountingSnapshot,
@@ -145,7 +166,119 @@ REQUIRED_SERVING_CAPABILITIES = {
 # this backoff, so the worker can confirm the runtime unloaded instead of the residency staying
 # reserved forever.
 DRAIN_UNLOAD_RETRY_SECONDS = 60
+# ADR 0060's bounded operations assistant: its own contract and route, served on the chat path.
+OPS = ChatCapability(
+    key="assistant.ops",
+    version=1,
+    tools=False,
+    streaming=False,
+    max_output_tokens=1024,
+    allowed_projects=None,
+)
+_CHAT_FINISH_REASONS = frozenset({"stop", "length", "tool_calls"})
+# The chat contracts' declared max_tokens default. An omitted max_tokens must not reserve the
+# 4096 maximum: that leaves almost no input budget in a 4096-8192 token context.
+DEFAULT_CHAT_MAX_TOKENS = 1024
+# Worker failures scoped to one request: the caller's own input, a model answer the worker
+# rejected (text under a required tool choice, a malformed tool call, too many tool calls), or a
+# streamed generation that outran the chat deadline while Ollama kept answering
+# (GENERATION_TIMEOUT; an unresponsive Ollama is RUNTIME_UNAVAILABLE instead), or a streamed delta
+# the control plane could not take (STREAM_DELIVERY_FAILED: a Redis blip, an API restart; the
+# worker closed the Ollama stream, the model is fine). On a chat invoke
+# they fail only that request: the resident model is unaffected, so the residency is not marked
+# failed. INVALID_OUTPUT stays a runtime/contract breach and fails closed.
+CLIENT_INPUT_FAILURE_CODES = frozenset(
+    {
+        "INPUT_TOO_LONG",
+        "INVALID_INPUT",
+        "MODEL_OUTPUT_REJECTED",
+        "GENERATION_TIMEOUT",
+        "STREAM_DELIVERY_FAILED",
+    }
+)
+# HTTP status for a worker failure code that is not the default 503 (invoke and stream paths).
+_WORKER_FAILURE_STATUS = {
+    "INPUT_TOO_LONG": 413,
+    "INVALID_INPUT": 422,
+    "MODEL_OUTPUT_REJECTED": 502,
+    "GENERATION_TIMEOUT": 504,
+    "STREAM_DELIVERY_FAILED": 502,
+}
+# What a chat caller reads for a worker failure: the worker's own message can name the concrete
+# model (an Ollama error quotes it), and a chat answer never names one.
+_CHAT_WORKER_FAILURE_MESSAGES = {
+    "INPUT_TOO_LONG": "input does not fit the capability's context budget",
+    "INVALID_INPUT": "the local runtime refused this request",
+    "MODEL_OUTPUT_REJECTED": "the model's answer was rejected",
+    "GENERATION_TIMEOUT": "generation timed out",
+    "STREAM_DELIVERY_FAILED": "the streamed answer could not be delivered",
+}
+_CHAT_WORKER_FAILURE_DEFAULT = "the local model could not answer this request"
+# A streaming client gets an SSE comment this often until the first delta (a cold load can take
+# longer than a client's read timeout).
+STREAM_HEARTBEAT_SECONDS = 15
+# While chunks keep arriving the stream tail reads the job row at most this often.
+STREAM_JOB_CHECK_SECONDS = 1.0
+_SSE_KEEP_ALIVE = b": keep-alive\n\n"
+_SSE_DONE = b"data: [DONE]\n\n"
+_TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled"})
 
+
+@dataclass
+class ChatResult:
+    content: str | None
+    tool_calls: list[dict[str, Any]]
+    finish_reason: Literal["stop", "length", "tool_calls"]
+    usage: AssistantUsage
+    request_id: uuid.UUID
+    identity: dict[str, str]
+    # True when this request waited for a cold model load.
+    cold: bool = False
+
+
+def _lease_still_counted(lease: ServingGpuLease | None) -> bool:
+    """False once lease expiry lowered the request's residency counter (`_expire_leases`)."""
+
+    return lease is None or lease.state != "expired"
+
+
+def _cancel_requested(job: ServingJob) -> bool:
+    return (job.result_summary or {}).get("cancel_requested") is True
+
+
+def _sse_data(value: dict[str, Any]) -> bytes:
+    return b"data: " + json.dumps(value, separators=(",", ":")).encode() + b"\n\n"
+
+
+def _stored_delta(stored: dict[str, Any]) -> ChatDelta:
+    try:
+        return ChatDelta.model_validate(stored)
+    except ValueError:
+        raise ServingError(502, "INVALID_OUTPUT", "streamed delta is malformed") from None
+
+
+def _result_deltas(result: dict[str, Any]) -> list[ChatDelta]:
+    """A completed chat result as deltas, for a worker that streamed none."""
+
+    deltas: list[ChatDelta] = []
+    if result.get("content"):
+        deltas.append(ChatDelta(content=result["content"]))
+    if result.get("tool_calls"):
+        deltas.append(
+            ChatDelta.model_validate(
+                {
+                    "tool_calls": [
+                        {"index": index, **call} for index, call in enumerate(result["tool_calls"])
+                    ]
+                }
+            )
+        )
+    return deltas
+
+
+# A load job reads the whole model from disk. The worker bounds that read at 300 s (the model pool
+# on GPU Node reads about 20-25 MB/s when nearly full), so its lease must outlive that bound.
+LOAD_JOB_LEASE_SECONDS = 330
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -262,6 +395,37 @@ class ServingError(RuntimeError):
         self.status_code = status_code
         self.code = code
         self.details = details or {}
+
+
+class WorkerFailure(ServingError):
+    """A failure the runtime worker reported; its message is the worker's own text."""
+
+
+def _worker_failure(job: ServingJob, *, chat: bool) -> WorkerFailure:
+    """The worker's failure as an error; only a chat-catalog job maps its code to a status.
+
+    Every other capability (rag.*, OCR, vision, speech, assistant.ops@1) keeps 503 for any
+    worker failure, which is what its callers were built against.
+    """
+
+    status = _WORKER_FAILURE_STATUS.get(job.failure_code or "", 503) if chat else 503
+    return WorkerFailure(
+        status,
+        job.failure_code or "INFERENCE_FAILED",
+        job.failure_message or "serving worker failed",
+    )
+
+
+def _public_chat_failure(failure: ServingError) -> ServingError:
+    """The error a chat caller sees: a worker's message is replaced by the code's own text."""
+
+    if not isinstance(failure, WorkerFailure):
+        return failure
+    return ServingError(
+        failure.status_code,
+        failure.code,
+        _CHAT_WORKER_FAILURE_MESSAGES.get(failure.code, _CHAT_WORKER_FAILURE_DEFAULT),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +547,61 @@ class ServingService:
         self._commit()
         return contract
 
+    def _is_chat_key(self, key: str) -> bool:
+        """True for a key served on the Ollama chat path: assistant.ops and every catalog chat key."""
+
+        return is_chat_capability(key, self.manifests)
+
+    def _is_chat_deployment(self, deployment: CapabilityDeployment) -> bool:
+        return self._is_chat_key(self._capability_key(deployment))
+
+    def _deployment_contract_version(self, deployment: CapabilityDeployment) -> int:
+        contract = self.session.get(CapabilityContract, deployment.capability_contract_id)
+        if not contract:
+            raise ServingError(409, "CAPABILITY_NOT_FOUND", "deployment contract is missing")
+        return contract.version
+
+    def _served_contract_version(self, key: str) -> int:
+        """The contract version served for `key`: the chat catalog's version, otherwise 1."""
+
+        versions = [item.version for item in chat_capabilities(self.manifests).values() if item.key == key]
+        return max(versions, default=1)
+
+    def _job_lease_seconds(self, deployment: CapabilityDeployment) -> int:
+        """Worker job lease: a chat capability's job outlives the chat deadline it serves.
+
+        The margin is the queue timeout, so a job claimed at the end of a full queue wait still
+        holds its lease past the gateway's deadline. Other capabilities keep the configured lease.
+        """
+
+        qualified = f"{self._capability_key(deployment)}@{self._deployment_contract_version(deployment)}"
+        if qualified not in chat_capabilities(self.manifests):
+            return self.settings.serving_job_lease_seconds
+        return max(
+            self.settings.serving_job_lease_seconds,
+            self.settings.gateway_chat_request_timeout_seconds
+            + self.settings.gateway_queue_timeout_seconds,
+        )
+
+    def _payload_ttl_seconds(self, deployment: CapabilityDeployment) -> int:
+        """Invocation payload TTL: a chat capability's payload outlives its job lease.
+
+        complete_job reads the payload back for the token limit, so it must survive as long as
+        the worker may still complete the job. Other capabilities keep the configured TTL.
+        """
+
+        qualified = f"{self._capability_key(deployment)}@{self._deployment_contract_version(deployment)}"
+        if qualified not in chat_capabilities(self.manifests):
+            return self.settings.serving_payload_ttl_seconds
+        return max(self.settings.serving_payload_ttl_seconds, self._job_lease_seconds(deployment))
+
+    def request_deadline_seconds(self, qualified: str) -> int:
+        """Total deadline for one invocation: the chat deadline for catalog chat capabilities."""
+
+        if qualified in chat_capabilities(self.manifests):
+            return self.settings.gateway_chat_request_timeout_seconds
+        return self.settings.gateway_request_timeout_seconds
+
     def _approval_facts(
         self,
         candidate_id: uuid.UUID,
@@ -405,7 +624,7 @@ class ServingService:
         runtime_assessment = RuntimeService(self.session, self.settings).assessment(
             candidate.compatibility_assessment_id
         )
-        allowed_assessment_states = {"compatible", "requires_probe"} if contract.contract.get("capability") == "assistant.ops" else {"compatible"}
+        allowed_assessment_states = {"compatible", "requires_probe"} if self._is_chat_key(str(contract.contract.get("capability", ""))) else {"compatible"}
         if runtime_assessment.stale or runtime_assessment.status not in allowed_assessment_states:
             raise ServingError(
                 409, "COMPATIBILITY_STALE", "current compatible evidence is required"
@@ -460,7 +679,7 @@ class ServingService:
                 409, "HEALTHCHECK_FAILED", "M4 layered health evidence is incomplete"
             )
         evaluation_facts: dict[str, Any] = {}
-        if request.capability == "assistant.ops":
+        if self._is_chat_key(request.capability):
             if (profile.modality != "text_generation" or profile.runtime_type != "ollama"
                 or inference.get("output_type") != "assistant_text" or inference.get("output_valid") is not True
                 or any(item.serialization_format != "gguf" for item in artifacts if item.artifact_type == "weights")):
@@ -590,7 +809,7 @@ class ServingService:
             {
                 "artifact_set_id": str(candidate.artifact_set_id),
                 "runtime_profile_id": str(candidate.runtime_profile_id),
-                "capability": f"{request.capability}@1",
+                "capability": f"{request.capability}@{contract.version}",
             },
         )
         self._commit()
@@ -638,11 +857,11 @@ class ServingService:
                 409, "CAPABILITY_NOT_FOUND", "approved capability contract disappeared"
             )
         capability = self.session.get(Capability, contract.capability_id)
-        if not capability or capability.key not in {"rag.embedding", "assistant.ops"}:
+        if not capability or (capability.key != "rag.embedding" and not self._is_chat_key(capability.key)):
             raise ServingError(409, "CAPABILITY_NOT_FOUND", "capability has no production promotion implementation")
         verification_request = ProductionApprovalCreate(
-            capability=cast(Any, capability.key),
-            contract_version=1,
+            capability=capability.key,
+            contract_version=contract.version,
             approved_by=approval.approved_by,
             reason=approval.reason,
             supply_chain_review=SupplyChainReview.model_validate(approval.supply_chain_evidence),
@@ -662,6 +881,8 @@ class ServingService:
         )
         if not accelerator:
             raise ServingError(409, "NO_ELIGIBLE_NODE", "probed accelerator is no longer available")
+        if self._is_chat_key(capability.key):
+            self._assert_ollama_alias_unshared(capability.key, profile, node.id)
         embedding_facts = {
             "artifact_set_id": str(candidate.artifact_set_id),
             "runtime_profile_fingerprint": profile.fingerprint,
@@ -786,7 +1007,7 @@ class ServingService:
             "CAPABILITY_DEPLOYMENT_CREATED",
             "capability_deployment",
             str(deployment.id),
-            {"capability": f"{capability.key}@1", "production": True},
+            {"capability": f"{capability.key}@{contract.version}", "production": True},
         )
         self.audit.write(
             "CAPABILITY_PROMOTED_STABLE",
@@ -922,7 +1143,7 @@ class ServingService:
             or probe.inference_result.get("output_valid") is not True
         ):
             raise ServingError(409, "INVALID_OUTPUT", "ASR probe evidence is invalid")
-        elif request.capability == "assistant.ops" and (
+        elif self._is_chat_key(request.capability) and (
             profile.runtime_type != "ollama" or profile.modality != "text_generation"
             or probe.inference_result.get("output_type") != "assistant_text"
             or probe.inference_result.get("output_valid") is not True
@@ -933,7 +1154,11 @@ class ServingService:
         accelerator = next((item for item in accelerators if item.device_uuid == gpu_uuid), None)
         if not accelerator:
             raise ServingError(409, "NO_ELIGIBLE_NODE", "probed accelerator is unavailable")
-        contract = self.ensure_contract(request.capability, 1)
+        if self._is_chat_key(request.capability):
+            self._assert_ollama_alias_unshared(request.capability, profile, node.id)
+        contract = self.ensure_contract(
+            request.capability, self._served_contract_version(request.capability)
+        )
         space: EmbeddingSpace | None = None
         if request.capability in {"rag.embedding", "vision.embedding"}:
             semantics_key = (
@@ -1598,7 +1823,13 @@ class ServingService:
             raise ServingError(401, "CAPABILITY_NOT_AUTHORIZED", "service credential is expired")
         if client.status != "active" or client.disabled_at:
             raise ServingError(403, "CAPABILITY_NOT_AUTHORIZED", "service client is disabled")
-        if capability not in client.allowed_capabilities:
+        body_scoped = capability == BODY_SCOPED_CAPABILITY
+        if body_scoped and client.project_binding_id is None:
+            # Chat credentials are project credentials only; the scope arrives with the body.
+            raise ServingError(
+                401, "CAPABILITY_NOT_AUTHORIZED", "chat requires a project-bound credential"
+            )
+        if not body_scoped and capability not in client.allowed_capabilities:
             raise ServingError(403, "CAPABILITY_NOT_AUTHORIZED", "capability scope is not granted")
         if client.project_binding_id is not None:
             binding = self.session.get(ProjectBinding, client.project_binding_id)
@@ -1616,7 +1847,8 @@ class ServingService:
                 else None
             )
             project = self.session.get(Project, binding.project_id) if binding else None
-            if (binding is None or binding.deprecated_at is not None or bound_key != capability
+            if (binding is None or binding.deprecated_at is not None
+                or (not body_scoped and bound_key != capability)
                 or project is None or not project.active or contract is None or contract.deprecated_at is not None):
                 raise ServingError(
                     403, "PROJECT_CAPABILITY_NOT_BOUND", "project binding is inactive"
@@ -1656,6 +1888,89 @@ class ServingService:
             capability=capability,
             credential_sha256=credential_sha256,
         )
+
+    def _reload_body_scoped(
+        self, evidence: CapabilityAuthenticationEvidence, authorization: str | None
+    ) -> tuple[ServiceCredential, ServiceClient]:
+        """Re-prove the pre-body credential: same secret, same rows, still body-scoped evidence."""
+
+        secret = self._credential_secret(authorization)
+        credential_sha256 = hashlib.sha256(secret.encode()).hexdigest()
+        if evidence.capability != BODY_SCOPED_CAPABILITY or not hmac.compare_digest(
+            credential_sha256, evidence.credential_sha256
+        ):
+            raise ServingError(
+                401, "CAPABILITY_NOT_AUTHORIZED", "pre-authenticated scope does not match this route"
+            )
+        credential = self.session.get(ServiceCredential, evidence.credential_id)
+        client = self.session.get(ServiceClient, evidence.client_id)
+        if (
+            credential is None
+            or client is None
+            or credential.service_client_id != client.id
+            or not hmac.compare_digest(credential.secret_hash, credential_sha256)
+        ):
+            raise ServingError(401, "CAPABILITY_NOT_AUTHORIZED", "service credential is invalid")
+        return credential, client
+
+    def authorize_chat(
+        self,
+        evidence: CapabilityAuthenticationEvidence,
+        authorization: str | None,
+        qualified: str,
+    ) -> ServiceClient:
+        """Authorize one chat capability named in the request body for a body-scoped credential.
+
+        Rate and concurrency limits were already applied by the pre-body authentication.
+        """
+
+        self.authenticated_credential_id = None
+        credential, client = self._reload_body_scoped(evidence, authorization)
+        capability = chat_capabilities(self.manifests).get(qualified)
+        if capability is None or qualified not in client.allowed_capabilities:
+            raise ServingError(401, "CAPABILITY_NOT_AUTHORIZED", "capability scope is not granted")
+        self._validate_capability_access(
+            credential, client, qualified, enforce_request_limits=False
+        )
+        if capability.allowed_projects is not None and (
+            self._client_project_key(client) not in capability.allowed_projects
+        ):
+            raise ServingError(
+                401, "CAPABILITY_NOT_AUTHORIZED", "capability is not available to this project"
+            )
+        self.authenticated_credential_id = credential.id
+        return client
+
+    def authorize_chat_client(
+        self, evidence: CapabilityAuthenticationEvidence, authorization: str | None
+    ) -> ServiceClient:
+        """Revalidate a body-scoped credential that names no capability (model listing)."""
+
+        self.authenticated_credential_id = None
+        credential, client = self._reload_body_scoped(evidence, authorization)
+        self._validate_capability_access(
+            credential, client, BODY_SCOPED_CAPABILITY, enforce_request_limits=False
+        )
+        self.authenticated_credential_id = credential.id
+        return client
+
+    def chat_models_for(self, client: ServiceClient) -> list[str]:
+        """Chat capabilities this client may name: granted, in the catalog and open to its project."""
+
+        project_key = self._client_project_key(client)
+        return sorted(
+            qualified
+            for qualified, capability in chat_capabilities(self.manifests).items()
+            if qualified in client.allowed_capabilities
+            and (capability.allowed_projects is None or project_key in capability.allowed_projects)
+        )
+
+    def _client_project_key(self, client: ServiceClient) -> str | None:
+        if client.project_binding_id is None:
+            return None
+        binding = self.session.get(ProjectBinding, client.project_binding_id)
+        project = self.session.get(Project, binding.project_id) if binding else None
+        return project.key if project else None
 
     def authenticate(self, authorization: str | None, capability: str) -> ServiceClient:
         client, _evidence = self.authenticate_with_evidence(authorization, capability)
@@ -1737,6 +2052,12 @@ class ServingService:
         previous_pressure = (
             PressureState(pressure_row.pressure_state) if pressure_row else PressureState.NORMAL
         )
+        now = _now()
+        observed_at = _aware(telemetry.observed_at) if telemetry else None
+        telemetry_fresh = (
+            observed_at is not None
+            and observed_at >= now - timedelta(seconds=self.settings.scheduler_telemetry_stale_seconds)
+        )
         snapshot = calculate_accounting(
             total_bytes=accelerator.total_vram_bytes,
             observed_used_bytes=observed_used,
@@ -1752,11 +2073,7 @@ class ServingService:
                 for item in external_reservations
             ],
             policy=policy,
-            telemetry_fresh=(
-                telemetry is not None
-                and _aware(telemetry.observed_at)
-                >= _now() - timedelta(seconds=self.settings.scheduler_telemetry_stale_seconds)
-            ),
+            telemetry_fresh=telemetry_fresh,
             previous_pressure=previous_pressure,
         )
         effective_pressure = (
@@ -1765,6 +2082,17 @@ class ServingService:
             else self._project_pressure(snapshot.pressure, pressure_row)
         )
         snapshot = replace(snapshot, pressure=effective_pressure)
+        # Add evidence for the UI without changing the existing accounting or
+        # wire meaning of its compatibility fields.
+        observation_state: Literal["MEASURED", "STALE", "UNAVAILABLE", "CLOCK_SKEW"]
+        if observed_used is None or observed_at is None:
+            observation_state = "UNAVAILABLE"
+        elif observed_at > now:
+            observation_state = "CLOCK_SKEW"
+        elif not telemetry_fresh:
+            observation_state = "STALE"
+        else:
+            observation_state = "MEASURED"
         return SchedulerBudgetResponse(
             compute_node_id=node.id,
             node_name=node.display_name or node.hostname,
@@ -1783,7 +2111,10 @@ class ServingService:
             attribution_confidence=snapshot.attribution.value,
             invariant_delta_bytes=snapshot.invariant_delta_bytes,
             policy_revision=policy.revision,
-            observed_at=telemetry.observed_at if telemetry else None,
+            observed_at=observed_at,
+            observation_state=observation_state,
+            observed_free_vram_bytes=telemetry.free_vram_bytes if telemetry else None,
+            telemetry_stale_after_seconds=self.settings.scheduler_telemetry_stale_seconds,
         )
 
     def _exclusive_external_reservation(self, accelerator_id: uuid.UUID) -> bool:
@@ -1964,6 +2295,45 @@ class ServingService:
         contract = self.session.get(CapabilityContract, deployment.capability_contract_id)
         capability = self.session.get(Capability, contract.capability_id) if contract else None
         return capability.key if capability else "unknown.capability"
+
+    def _assert_ollama_alias_unshared(
+        self, capability_key: str, profile: RuntimeProfile, node_id: uuid.UUID
+    ) -> None:
+        """Refuse a second capability on an Ollama alias another capability serves on this node.
+
+        The worker allows one owner per resident alias, so two capabilities on one alias would
+        refuse each other's loads (RESIDENCY_OWNERSHIP_UNKNOWN). A capability that shares a model
+        uses its own labelled alias. Stable deployments and active experiments count; drained or
+        deactivated ones no longer load.
+        """
+
+        if profile.runtime_type != "ollama":
+            return
+        alias = profile.launch_arguments.get("ollama_model")
+        active_experiments = {
+            route.capability_deployment_id
+            for route in self.repo.experiment_routes()
+            if route.status == "active"
+        }
+        for other in self.repo.deployments():
+            if other.compute_node_id != node_id or not (
+                (other.status == "stable" and other.channel == "stable")
+                or other.id in active_experiments
+            ):
+                continue
+            if self._capability_key(other) == capability_key:
+                continue
+            other_profile = self.repo.profile(other.runtime_profile_id)
+            if (
+                other_profile is not None
+                and other_profile.runtime_type == "ollama"
+                and other_profile.launch_arguments.get("ollama_model") == alias
+            ):
+                raise ServingError(
+                    409,
+                    "OLLAMA_ALIAS_SHARED",
+                    "another capability serves this Ollama alias; use a labelled alias for this profile",
+                )
 
     def _placement_plan(
         self,
@@ -2431,12 +2801,17 @@ class ServingService:
         return deployment, route_key
 
     def _assistant_deployment(self, client: ServiceClient) -> tuple[CapabilityDeployment, str]:
-        contract = self.ensure_contract("assistant.ops", 1)
+        return self._chat_deployment(client, OPS)
+
+    def _chat_deployment(
+        self, client: ServiceClient, capability: ChatCapability
+    ) -> tuple[CapabilityDeployment, str]:
+        contract = self.ensure_contract(capability.key, capability.version)
         if client.integration_environment != "production":
-            return self._experimental_deployment("assistant.ops")
+            return self._experimental_deployment(capability.key, capability.version)
         deployment = self.repo.stable_deployment(contract.id)
         if not deployment:
-            raise ServingError(503, "CAPABILITY_NOT_DEPLOYED", "assistant.ops@1 has no approved production deployment")
+            raise ServingError(503, "CAPABILITY_NOT_DEPLOYED", f"{capability.qualified} has no approved production deployment")
         node = self.repo.node(deployment.compute_node_id)
         approval = self.repo.approval(deployment.production_approval_id) if deployment.production_approval_id else None
         profile = self.repo.profile(deployment.runtime_profile_id)
@@ -2455,7 +2830,8 @@ class ServingService:
             raise ServingError(503, "CAPABILITY_UNAVAILABLE", "approved assistant deployment evidence is no longer current")
         current_facts, *_ = self._approval_facts(
             approval.deployment_candidate_id, contract,
-            ProductionApprovalCreate(capability="assistant.ops", approved_by=approval.approved_by,
+            ProductionApprovalCreate(capability=capability.key, contract_version=capability.version,
+                                     approved_by=approval.approved_by,
                                      reason=approval.reason, supply_chain_review=SupplyChainReview.model_validate(approval.supply_chain_evidence),
                                      deployment_config=approval.deployment_config),
         )
@@ -2490,8 +2866,495 @@ class ServingService:
         return AssistantInvokeResponse(content=result["content"], request_id=request_id,
                                        latency_ms=execution.timings.total_ms, usage=result["usage"], **identity)
 
-    def _experimental_deployment(self, capability_key: str) -> tuple[CapabilityDeployment, str]:
-        contract = self.ensure_contract(capability_key, 1)
+    def invoke_chat(
+        self, request: ChatCompletionRequest, client: ServiceClient, capability: ChatCapability
+    ) -> ChatResult:
+        """Serve one non-streaming chat completion through the shared GPU lease and worker path.
+
+        The caller has authorized `client` for `capability` (authorize_chat). GPU lease and
+        residency counter are released by invoke_modality on every failure after admission.
+        """
+
+        self._validate_chat(request, capability, stream=False)
+        deployment, route = self._chat_deployment(client, capability)
+        identity = self.assistant_identity(deployment)
+        payload = self._chat_payload(request, capability)
+        self._check_chat_context(payload, deployment)
+        try:
+            result, request_id, execution = self.invoke_modality(
+                capability.key, payload, client, selected_deployment=deployment, selected_route=route,
+            )
+        except WorkerFailure as failure:
+            raise _public_chat_failure(failure) from None
+        return ChatResult(
+            content=result["content"],
+            tool_calls=result["tool_calls"],
+            finish_reason=result["finish_reason"],
+            usage=AssistantUsage.model_validate(result["usage"]),
+            request_id=request_id,
+            identity={key: str(value) for key, value in identity.items()},
+            cold=execution.cold,
+        )
+
+    def _check_chat_context(
+        self, payload: dict[str, Any], deployment: CapabilityDeployment
+    ) -> None:
+        """Refuse an input that cannot fit the deployment's context, before any GPU work.
+
+        The runtime worker's own check (same estimate, same margin) stays as the backstop; this
+        one runs before the gateway request, the GPU lease, an eviction or a cold load.
+        """
+
+        profile = self.repo.profile(deployment.runtime_profile_id)
+        if profile is None:
+            raise ServingError(503, "CAPABILITY_UNAVAILABLE", "runtime profile is missing")
+        # The context the worker is given (RuntimeService.profile_response).
+        context = int(profile.profile_config.get("max_sequence_length", 128))
+        needed = (
+            estimated_input_tokens(payload["messages"], payload.get("tools"))
+            + int(payload["max_tokens"])
+            + CHAT_CONTEXT_MARGIN_TOKENS
+        )
+        if needed > context:
+            raise ServingError(
+                413,
+                "INPUT_TOO_LONG",
+                "input does not fit the capability's context budget",
+                {"context_tokens": context},
+            )
+
+    def _validate_chat(
+        self, request: ChatCompletionRequest, capability: ChatCapability, *, stream: bool
+    ) -> None:
+        if chat_capability(self.manifests, capability.qualified) != capability:
+            raise ServingError(404, "CAPABILITY_NOT_FOUND", f"{capability.qualified} is not a chat capability")
+        request.validate_for(capability)
+        if request.stream != stream:
+            raise ServingError(
+                422,
+                "UNSUPPORTED_FIELD",
+                "streaming is not served on this path"
+                if request.stream
+                else "a streamed answer requires stream: true",
+                {"field": "stream"},
+            )
+
+    @staticmethod
+    def _chat_payload(request: ChatCompletionRequest, capability: ChatCapability) -> dict[str, Any]:
+        """The worker's chat payload; never persisted (Redis, chat TTL)."""
+
+        return {
+            "kind": "chat",
+            "messages": [
+                message.model_dump(mode="json", exclude_none=True) for message in request.messages
+            ],
+            "tools": (
+                [tool.model_dump(mode="json", exclude_none=True) for tool in request.tools]
+                if request.tools is not None
+                else None
+            ),
+            "tool_choice": (
+                request.tool_choice.model_dump(mode="json")
+                if request.tool_choice is not None and not isinstance(request.tool_choice, str)
+                else request.tool_choice
+            ),
+            "response_format": (
+                request.response_format.model_dump(mode="json") if request.response_format else None
+            ),
+            "temperature": request.temperature,
+            "top_p": request.top_p,
+            "max_tokens": request.max_tokens
+            or min(DEFAULT_CHAT_MAX_TOKENS, capability.max_output_tokens),
+            "stop": request.stop,
+            "stream": request.stream,
+        }
+
+    def stream_chat(
+        self,
+        request: ChatCompletionRequest,
+        client: ServiceClient,
+        capability: ChatCapability,
+        *,
+        on_open: Callable[[uuid.UUID, dict[str, str]], None] | None = None,
+        on_cold: Callable[[bool], None] | None = None,
+    ) -> Iterator[bytes]:
+        """Serve one streamed chat completion as server-sent event frames.
+
+        Admission is the one `invoke_chat` uses (GPU lease, residency counter, chat payload with
+        the chat TTL, serving job). The worker posts deltas to `append_job_chunk`; this tails
+        them: `: keep-alive` every 15 s until the first delta, a `chat.completion.chunk` frame
+        per delta, a final chunk with `finish_reason` and `usage`, then `data: [DONE]`.
+
+        Exit paths, each releasing the GPU lease and the residency counter exactly once:
+        - completed: lease released, counter lowered, request `completed`;
+        - failure before any frame: released as failed, the ServingError propagates;
+        - failure after a frame (keep-alive or data, the HTTP status is sent): released as
+          failed, then an error frame and `[DONE]`;
+        - client gone (generator closed): the worker job is cancelled through the serving-job
+          cancellation the worker polls, lease released, counter lowered, request `cancelled`.
+        The payload and the stream key are deleted in `finally`.
+
+        `on_open(request_id, identity)` runs once the gateway request exists and before the
+        first frame, so a route can name the serving deployment in its response headers.
+        `on_cold(cold)` runs once the model load is known to be needed or not, also before the
+        first frame (keep-alives start only during a load), so a route can report the cold load
+        in a header. A worker's failure message never reaches the caller (it can name the
+        concrete model).
+        """
+
+        self._validate_chat(request, capability, stream=True)
+        deployment, route = self._chat_deployment(client, capability)
+        identity = {key: str(value) for key, value in self.assistant_identity(deployment).items()}
+        context = DispatchContext.for_service_client(
+            client.id, client.name, client.workload_priority
+        )
+        stream_ref = secrets.token_urlsafe(32)
+        payload = {**self._chat_payload(request, capability), "stream_ref": stream_ref}
+        self._check_chat_context(payload, deployment)
+        started = time.perf_counter()
+        record, request_id, _count = self._open_gateway_request(
+            capability.key, payload, context, deployment, route
+        )
+        deadline_seconds = self.request_deadline_seconds(capability.qualified)
+        deadline = time.monotonic() + deadline_seconds
+        stream_deadline = self._clock() + deadline_seconds
+        completion_id = f"chatcmpl-{request_id.hex}"
+        created = int(time.time())
+        lease: ServingGpuLease | None = None
+        input_reference: str | None = None
+        result_reference: str | None = None
+        job_id: uuid.UUID | None = None
+        ended = False
+        sent = False
+        data_sent = False
+
+        def frame(delta: ChatDelta) -> bytes:
+            nonlocal data_sent
+            if not data_sent:
+                delta = delta.model_copy(update={"role": "assistant"})
+            data_sent = True
+            return _sse_data(
+                ChatCompletionChunk(
+                    id=completion_id,
+                    created=created,
+                    model=capability.qualified,
+                    choices=[ChatCompletionChunkChoice(index=0, delta=delta)],
+                ).model_dump(mode="json", exclude_none=True)
+            )
+
+        try:
+            try:
+                if on_open is not None:
+                    on_open(request_id, identity)
+                scheduling_started = time.perf_counter()
+                lease = self._acquire_request_lease(deployment, record, context)
+                scheduling_ms = (time.perf_counter() - scheduling_started) * 1000
+                beat = self._clock()
+                load_job = self._begin_load(
+                    deployment, deadline, priority=context.workload_priority
+                )
+                if on_cold is not None:
+                    on_cold(load_job is not None)
+                load_ms = 0.0
+                while load_job is not None:
+                    loaded = self._poll_job(load_job.id, self._stream_slice(stream_deadline))
+                    if loaded is not None:
+                        if loaded.status != "completed":
+                            raise self._job_failure(loaded)
+                        load_ms = float(loaded.result_summary.get("load_time_ms", 0.0))
+                        break
+                    if self._clock() >= stream_deadline:
+                        raise ServingError(504, "REQUEST_TIMEOUT", "model load timed out")
+                    if self._clock() - beat >= STREAM_HEARTBEAT_SECONDS:
+                        beat = self._clock()
+                        sent = True
+                        yield _SSE_KEEP_ALIVE
+                ttl_seconds = self._payload_ttl_seconds(deployment)
+                input_reference = self._store_invocation_payload(payload, ttl_seconds)
+                job = self._enqueue_job(
+                    deployment,
+                    "invoke",
+                    request=record,
+                    payload_reference=input_reference,
+                    key_suffix=f"request-{request_id}",
+                    priority=context.workload_priority,
+                    summary={"stream_ref": stream_ref, "stream_ttl_seconds": ttl_seconds},
+                )
+                job_id = job.id
+                cursor = 0
+                job_checked = -math.inf
+                polled: ServingJob | None = None
+                while True:
+                    # Redis every tick; the job row only on a tick without new chunks, or once
+                    # per STREAM_JOB_CHECK_SECONDS while chunks keep flowing.
+                    fresh = self.payload_store.read_chunks(stream_ref, cursor)
+                    for stored in fresh:
+                        cursor += 1
+                        sent = True
+                        yield frame(_stored_delta(stored))
+                    if not fresh or self._clock() - job_checked >= STREAM_JOB_CHECK_SECONDS:
+                        job_checked = self._clock()
+                        polled = self._terminal_job(job_id)
+                        if polled is not None:
+                            # Chunks posted between the read above and the completion.
+                            for stored in self.payload_store.read_chunks(stream_ref, cursor):
+                                cursor += 1
+                                sent = True
+                                yield frame(_stored_delta(stored))
+                            break
+                    if self._clock() >= stream_deadline:
+                        raise ServingError(
+                            504, "REQUEST_TIMEOUT", "streamed chat answer timed out"
+                        )
+                    if not data_sent and self._clock() - beat >= STREAM_HEARTBEAT_SECONDS:
+                        beat = self._clock()
+                        sent = True
+                        yield _SSE_KEEP_ALIVE
+                    self._stream_wait(self._stream_slice(stream_deadline))
+                if polled is None:  # the loop above only ends on a terminal job
+                    raise ServingError(503, "CAPABILITY_UNAVAILABLE", "serving job state is unknown")
+                if polled.status != "completed":
+                    raise self._job_failure(polled)
+                result_reference = polled.result_reference
+                raw = self.payload_store.get(result_reference) if result_reference else None
+                result = self._validate_modality_output(capability.key, raw or {}, deployment, 1)
+                if not data_sent:
+                    # A worker without the chunk channel answers in one piece.
+                    for delta in _result_deltas(result):
+                        sent = True
+                        yield frame(delta)
+                self._complete_stream_request(
+                    record.id,
+                    deployment.id,
+                    request_id,
+                    started=started,
+                    scheduling_ms=scheduling_ms,
+                    load_ms=load_ms,
+                    cold=load_job is not None,
+                    inference_ms=float(polled.result_summary.get("inference_time_ms", 0.0)),
+                )
+                ended = True
+                usage = result["usage"]
+                yield _sse_data(
+                    ChatCompletionChunk(
+                        id=completion_id,
+                        created=created,
+                        model=capability.qualified,
+                        choices=[
+                            ChatCompletionChunkChoice(
+                                index=0, delta=ChatDelta(), finish_reason=result["finish_reason"]
+                            )
+                        ],
+                        usage=ChatUsage(
+                            prompt_tokens=usage["input_tokens"],
+                            completion_tokens=usage["output_tokens"],
+                            total_tokens=usage["input_tokens"] + usage["output_tokens"],
+                        ),
+                    ).model_dump(mode="json", exclude_none=True)
+                )
+                yield _SSE_DONE
+            except GeneratorExit:
+                # The client is gone: stop the worker and give the GPU back.
+                if not ended:
+                    ended = True
+                    self._release_failed_request(
+                        record.id,
+                        deployment.id,
+                        request_id,
+                        lease_acquired=lease is not None,
+                        failure_code="CANCELLED",
+                        started=started,
+                        status="cancelled",
+                        cancel_job_id=job_id,
+                    )
+                raise
+            except Exception as exc:
+                if ended:
+                    raise
+                ended = True
+                failure = _public_chat_failure(
+                    exc
+                    if isinstance(exc, ServingError)
+                    else ServingError(503, "INTERNAL_ERROR", "streamed chat answer failed")
+                )
+                self._release_failed_request(
+                    record.id,
+                    deployment.id,
+                    request_id,
+                    lease_acquired=lease is not None,
+                    failure_code=failure.code,
+                    started=started,
+                    cancel_job_id=job_id,
+                )
+                if not sent:
+                    if isinstance(exc, WorkerFailure):
+                        raise failure from None
+                    raise
+                # The HTTP status is already sent: the error travels as the last frame.
+                yield _sse_data({"error": {"code": failure.code, "message": str(failure)}})
+                yield _SSE_DONE
+        finally:
+            if input_reference:
+                self.payload_store.delete(input_reference)
+            if result_reference:
+                self.payload_store.delete(result_reference)
+            self.payload_store.delete_stream(stream_ref)
+
+    def _complete_stream_request(
+        self,
+        record_id: uuid.UUID,
+        deployment_id: uuid.UUID,
+        request_id: uuid.UUID,
+        *,
+        started: float,
+        scheduling_ms: float,
+        load_ms: float,
+        cold: bool,
+        inference_ms: float,
+    ) -> None:
+        self.session.expire_all()
+        current = self.session.get(GatewayRequest, record_id)
+        residency = self.repo.residency(deployment_id, lock=True)
+        active_lease = self.repo.lease_for_request(request_id)
+        if not current or not residency or not active_lease:
+            raise ServingError(503, "CAPABILITY_UNAVAILABLE", "completion state vanished")
+        total_ms = (time.perf_counter() - started) * 1000
+        now = _now()
+        current.status = "completed"
+        current.cold = cold
+        current.queue_time_ms = scheduling_ms
+        current.load_time_ms = load_ms
+        current.inference_time_ms = inference_ms
+        current.total_latency_ms = total_ms
+        current.finished_at = now
+        current.decision_evidence = {
+            **current.decision_evidence,
+            "streamed": True,
+            "latency_ms": {"scheduling": scheduling_ms, "total": total_ms},
+        }
+        residency.state = "warm"
+        if _lease_still_counted(active_lease):
+            residency.active_requests = max(0, residency.active_requests - 1)
+        residency.last_used_at = now
+        active_lease.state = "released"
+        active_lease.released_at = now
+        self._commit()
+
+    def _clock(self) -> float:
+        """Monotonic seconds for stream deadlines and keep-alive timing."""
+
+        return time.monotonic()
+
+    def _stream_slice(self, stream_deadline: float) -> float:
+        return min(RESULT_FALLBACK_SECONDS, max(0.0, stream_deadline - self._clock()))
+
+    def _poll_job(self, job_id: uuid.UUID, timeout: float) -> ServingJob | None:
+        """One bounded wait on a job: the job once it is terminal, otherwise None."""
+
+        seen = SERVING_JOB_FINISHED.generation()
+        self.session.expire_all()
+        job = self.repo.job(job_id)
+        if not job:
+            raise ServingError(503, "CAPABILITY_UNAVAILABLE", "serving job disappeared")
+        if job.status in _TERMINAL_JOB_STATES:
+            return job
+        self._end_read()
+        SERVING_JOB_FINISHED.wait(seen, timeout)
+        return None
+
+    def _terminal_job(self, job_id: uuid.UUID) -> ServingJob | None:
+        """The job if it reached a terminal state (one row read, no wait)."""
+
+        self.session.expire_all()
+        job = self.repo.job(job_id)
+        if not job:
+            raise ServingError(503, "CAPABILITY_UNAVAILABLE", "serving job disappeared")
+        if job.status in _TERMINAL_JOB_STATES:
+            return job
+        self._end_read()
+        return None
+
+    def _end_read(self) -> None:
+        """End the read transaction before a gateway wait sleeps.
+
+        A waiting request (up to the chat deadline) otherwise keeps its pooled connection in an
+        open transaction while it sleeps; enough concurrent waits exhaust the pool and stall the
+        worker's own /complete and /chunks posts. Commit, not rollback: the waiting paths hold
+        no pending writes, and a commit never drops one if they ever do. The next read starts a
+        fresh transaction (and sees the worker's commits).
+        """
+
+        self._commit()
+
+    def _stream_wait(self, timeout: float) -> None:
+        """One stream tick: woken early when a job finishes in this process."""
+
+        SERVING_JOB_FINISHED.wait(SERVING_JOB_FINISHED.generation(), timeout)
+
+    def _job_failure(self, job: ServingJob) -> ServingError:
+        if job.status == "cancelled":
+            return ServingError(503, "CANCELLED", "serving job was cancelled")
+        return _worker_failure(job, chat=self._is_chat_job(job))
+
+    def _is_chat_job(self, job: ServingJob) -> bool:
+        """True when the job's deployment serves a capability of the OpenAI chat catalog."""
+
+        deployment = self.repo.deployment(job.capability_deployment_id)
+        if deployment is None:
+            return False
+        key = self._capability_key(deployment)
+        version = self._deployment_contract_version(deployment)
+        return chat_capability(self.manifests, f"{key}@{version}") is not None
+
+    def append_job_chunk(
+        self, job_id: uuid.UUID, node: ComputeNode, request: AgentServingJobChunk
+    ) -> AgentServingJobCancellationStatus:
+        """Store one streamed delta from the worker that holds the job's lease, in order.
+
+        The answer doubles as the cancellation check: `cancel_requested: true` means the
+        gateway's client left; the delta is then not stored and the worker stops and
+        acknowledges through `/cancelled`. So the worker needs no separate check per post.
+        """
+
+        job = self.session.scalar(
+            select(ServingJob).where(ServingJob.id == job_id).with_for_update()
+        )
+        if not job:
+            raise ServingError(404, "SERVING_JOB_NOT_FOUND", "serving job was not found")
+        self._assert_job_lease(job, node, request.lease_token)
+        if job.status != "running" or job.operation != "invoke" or job.lab_execution_run_id:
+            raise ServingError(409, "STREAM_NOT_REQUESTED", "serving job does not stream")
+        if _cancel_requested(job):
+            self._commit()
+            return AgentServingJobCancellationStatus(cancel_requested=True)
+        # Set on the job at enqueue (stream_chat), so a post never reads the chat payload.
+        stream_ref = (job.result_summary or {}).get("stream_ref")
+        ttl_seconds = (job.result_summary or {}).get("stream_ttl_seconds")
+        if not isinstance(stream_ref, str) or not stream_ref or not isinstance(ttl_seconds, int):
+            raise ServingError(409, "STREAM_NOT_REQUESTED", "serving job does not stream")
+        try:
+            delta = ChatDelta.model_validate(request.delta)
+        except ValueError:
+            raise ServingError(502, "INVALID_OUTPUT", "streamed delta is malformed") from None
+        if request.sequence != self.payload_store.chunk_count(stream_ref):
+            raise ServingError(409, "CHUNK_OUT_OF_ORDER", "streamed delta is out of order")
+        try:
+            self.payload_store.append_chunk(
+                stream_ref,
+                delta.model_dump(mode="json", exclude_none=True),
+                ttl_seconds,
+            )
+        except RedisError:
+            raise ServingError(
+                503, "PAYLOAD_STORE_UNAVAILABLE", "transient payload store is unavailable"
+            ) from None
+        self.session.commit()
+        return AgentServingJobCancellationStatus(cancel_requested=False)
+
+    def _experimental_deployment(
+        self, capability_key: str, version: int = 1
+    ) -> tuple[CapabilityDeployment, str]:
+        contract = self.ensure_contract(capability_key, version)
         routable: list[tuple[CapabilityDeployment, str]] = []
         for route in self.repo.experiment_routes():
             if route.capability_contract_id != contract.id or route.status != "active":
@@ -2508,7 +3371,7 @@ class ServingService:
             raise ServingError(
                 503,
                 "CAPABILITY_UNAVAILABLE",
-                f"{capability_key}@1 requires exactly one active LAB deployment",
+                f"{capability_key}@{version} requires exactly one active LAB deployment",
             )
         deployment, route_key = routable[0]
         node = self.repo.node(deployment.compute_node_id)
@@ -2516,11 +3379,12 @@ class ServingService:
             raise ServingError(503, "NO_ELIGIBLE_NODE", "capability node is not online")
         return deployment, route_key
 
-    def _store_invocation_payload(self, payload: dict[str, Any]) -> str:
+    def _store_invocation_payload(
+        self, payload: dict[str, Any], ttl_seconds: int | None = None
+    ) -> str:
+        ttl = ttl_seconds if ttl_seconds is not None else self.settings.serving_payload_ttl_seconds
         try:
-            return cast(
-                str, self.payload_store.put(payload, self.settings.serving_payload_ttl_seconds)
-            )
+            return cast(str, self.payload_store.put(payload, ttl))
         except RedisError:
             raise ServingError(
                 503, "PAYLOAD_STORE_UNAVAILABLE", "transient payload store is unavailable"
@@ -2578,11 +3442,22 @@ class ServingService:
         return {"candidate_nodes": candidates, "selected_node_id": str(deployment.compute_node_id)}
 
     def _expire_leases(self) -> None:
+        """Expire GPU leases past their deadline.
+
+        A gateway request lease that is still held raised its residency counter when it was
+        granted; nobody else lowers it once the gateway that owned it is gone (an API restart
+        mid-request), so expiry lowers it here, exactly once: the lease leaves its held state
+        in the same transaction, and every normal path lowers the counter only for a lease
+        that is not `expired` (`_lease_still_counted`). LAB runs keep their own release.
+        """
+
         now = _now()
         for lease in self.repo.expired_leases(now):
-            lease.state = "expired"
-            lease.released_at = now
-            lease.failure_code = "LEASE_TIMEOUT"
+            # Another reaper may have expired this lease since the select: only the one whose
+            # conditional update moved it out of its held state lowers the counter.
+            if not self.repo.claim_expired_lease(lease.id, now):
+                continue
+            self.session.refresh(lease)
             if lease.request_id:
                 request = self.session.scalar(
                     select(GatewayRequest).where(GatewayRequest.request_id == lease.request_id)
@@ -2591,6 +3466,21 @@ class ServingService:
                     request.status = "failed"
                     request.failure_code = "LEASE_TIMEOUT"
                     request.finished_at = now
+                lab_run = (
+                    self.session.scalar(
+                        select(LabExecutionRun.id).where(
+                            LabExecutionRun.gateway_request_id == request.id
+                        )
+                    )
+                    if request
+                    else None
+                )
+                if request and request.status != "completed" and lab_run is None:
+                    residency = self.repo.residency(lease.capability_deployment_id, lock=True)
+                    if residency and residency.active_requests:
+                        residency.active_requests -= 1
+                        if residency.state == "busy":
+                            residency.state = "warm"
 
     def _acquire_request_lease(
         self,
@@ -2602,6 +3492,9 @@ class ServingService:
                 or gateway_request.priority != context.workload_priority
                 or gateway_request.capability_deployment_id != deployment.id):
             raise ServingError(409, "DISPATCH_CONTEXT_MISMATCH", "request does not match trusted dispatch context")
+        request_seconds = self.request_deadline_seconds(
+            f"{gateway_request.capability_key}@{gateway_request.capability_version}"
+        )
         deadline = time.monotonic() + self.settings.gateway_queue_timeout_seconds
         while time.monotonic() < deadline:
             self.session.expire_all()
@@ -2638,7 +3531,7 @@ class ServingService:
             plan = self._placement_plan(
                 deployment,
                 priority=context.workload_priority,
-                deadline_remaining_ms=float(self.settings.gateway_request_timeout_seconds * 1000),
+                deadline_remaining_ms=float(request_seconds * 1000),
                 request_id=current.request_id,
                 dry_run=False,
                 commit=False,
@@ -2708,8 +3601,7 @@ class ServingService:
                     created_at=now,
                     acquired_at=now,
                     heartbeat_at=now,
-                    expires_at=now
-                    + timedelta(seconds=self.settings.gateway_request_timeout_seconds),
+                    expires_at=now + timedelta(seconds=request_seconds),
                     lease_type=("request_execution" if resident else "residency_reservation"),
                     materialized_vram_bytes=0,
                     generation=residency.generation,
@@ -2748,6 +3640,7 @@ class ServingService:
         payload_reference: str | None = None,
         key_suffix: str,
         priority: str = "production",
+        summary: dict[str, Any] | None = None,
     ) -> ServingJob:
         key = _canonical_hash(
             {
@@ -2770,7 +3663,7 @@ class ServingService:
                 idempotency_key=key,
                 payload_reference=payload_reference,
                 attempt_count=0,
-                result_summary={},
+                result_summary=dict(summary or {}),
             )
         )
         self._commit()
@@ -2790,11 +3683,8 @@ class ServingService:
                 )
                 return job, result or {}
             if job.status == "failed":
-                raise ServingError(
-                    503,
-                    job.failure_code or "INFERENCE_FAILED",
-                    job.failure_message or "serving worker failed",
-                )
+                raise _worker_failure(job, chat=self._is_chat_job(job))
+            self._end_read()
             SERVING_JOB_FINISHED.wait(
                 seen, min(RESULT_FALLBACK_SECONDS, max(0.0, deadline - time.monotonic()))
             )
@@ -2803,6 +3693,17 @@ class ServingService:
     def _ensure_loaded(
         self, deployment: CapabilityDeployment, deadline: float, *, priority: str
     ) -> tuple[bool, float]:
+        job = self._begin_load(deployment, deadline, priority=priority)
+        if job is None:
+            return False, 0.0
+        completed, _ = self._wait_job(job.id, deadline)
+        return True, float(completed.result_summary.get("load_time_ms", 0.0))
+
+    def _begin_load(
+        self, deployment: CapabilityDeployment, deadline: float, *, priority: str
+    ) -> ServingJob | None:
+        """The load job to wait for, or None when the deployment is already resident."""
+
         self._switch_resident_deployment(deployment, deadline, priority=priority)
         self.session.expire_all()
         residency = self.repo.residency(deployment.id, lock=True)
@@ -2810,8 +3711,8 @@ class ServingService:
             raise ServingError(503, "CAPABILITY_UNAVAILABLE", "residency state is missing")
         if residency.state in {"warm", "busy", "idle"}:
             self.session.commit()
-            return False, 0.0
-        if residency.state == "failed" and self._capability_key(deployment) == "assistant.ops":
+            return None
+        if residency.state == "failed" and self._is_chat_deployment(deployment):
             raise ServingError(503, "RESIDENCY_UNCERTAIN", "assistant residency requires explicit cleanup before reload")
         job: ServingJob | None = None
         if residency.state == "loading":
@@ -2850,8 +3751,7 @@ class ServingService:
             )
         if not job:
             raise ServingError(503, "RESIDENCY_LOAD_FAILED", "loading state has no worker job")
-        completed, _ = self._wait_job(job.id, deadline)
-        return True, float(completed.result_summary.get("load_time_ms", 0.0))
+        return job
 
     def _switch_resident_deployment(
         self, deployment: CapabilityDeployment, deadline: float, *, priority: str
@@ -3056,7 +3956,7 @@ class ServingService:
                 request_id=request_id,
                 service_client_id=context.service_client_id,
                 capability_key="rag.embedding",
-                capability_version=1,
+                capability_version=self._deployment_contract_version(deployment),
                 capability_deployment_id=deployment.id,
                 compute_node_id=deployment.compute_node_id,
                 status="queued",
@@ -3152,7 +4052,8 @@ class ServingService:
             current.total_latency_ms = total_ms
             current.finished_at = _now()
             residency.state = "warm"
-            residency.active_requests = max(0, residency.active_requests - 1)
+            if _lease_still_counted(lease):
+                residency.active_requests = max(0, residency.active_requests - 1)
             residency.last_used_at = _now()
             lease.state = "released"
             lease.released_at = _now()
@@ -3291,7 +4192,7 @@ class ServingService:
                             "timing_ms": {"total": current.total_latency_ms},
                         },
                     }
-            if residency and residency.active_requests:
+            if residency and residency.active_requests and _lease_still_counted(active_lease):
                 residency.active_requests -= 1
                 if residency.state == "busy":
                     residency.state = "warm"
@@ -3339,7 +4240,7 @@ class ServingService:
                 request_id=request_id,
                 service_client_id=context.service_client_id,
                 capability_key="rag.reranking",
-                capability_version=1,
+                capability_version=self._deployment_contract_version(deployment),
                 capability_deployment_id=deployment.id,
                 compute_node_id=deployment.compute_node_id,
                 status="queued",
@@ -3427,7 +4328,8 @@ class ServingService:
             current.total_latency_ms = total_ms
             current.finished_at = _now()
             residency.state = "warm"
-            residency.active_requests = max(0, residency.active_requests - 1)
+            if _lease_still_counted(lease):
+                residency.active_requests = max(0, residency.active_requests - 1)
             residency.last_used_at = _now()
             lease.state = "released"
             lease.released_at = _now()
@@ -3511,7 +4413,7 @@ class ServingService:
                 current.failure_code = exc.code
                 current.total_latency_ms = (time.perf_counter() - started) * 1000
                 current.finished_at = _now()
-            if residency and residency.active_requests:
+            if residency and residency.active_requests and _lease_still_counted(active_lease):
                 residency.active_requests -= 1
                 if residency.state == "busy":
                     residency.state = "warm"
@@ -3526,6 +4428,39 @@ class ServingService:
                 self.payload_store.delete(input_reference)
             if result_reference:
                 self.payload_store.delete(result_reference)
+
+    @staticmethod
+    def _validate_chat_output(result: dict[str, Any]) -> dict[str, Any]:
+        """A non-streaming chat completion in the worker's form; tool calls in OpenAI form."""
+
+        content = result.get("content")
+        tool_calls = result.get("tool_calls")
+        finish_reason = result.get("finish_reason")
+        usage = result.get("usage")
+        if (result.get("output_type") != "chat_completion"
+            or not (content is None or (isinstance(content, str) and len(content) <= 65536))
+            or not isinstance(tool_calls, list) or len(tool_calls) > 32
+            or finish_reason not in _CHAT_FINISH_REASONS
+            or (finish_reason == "tool_calls") != bool(tool_calls)
+            or (content is None and not tool_calls)
+            or not isinstance(usage, dict)
+            or set(usage) != {"input_tokens", "output_tokens"}
+            or type(usage.get("input_tokens")) is not int or usage["input_tokens"] < 0
+            or type(usage.get("output_tokens")) is not int or usage["output_tokens"] < 0):
+            raise ServingError(502, "INVALID_OUTPUT", "chat completion or usage violates the contract")
+        try:
+            calls = [
+                ChatToolCall.model_validate(item).model_dump(mode="json") for item in tool_calls
+            ]
+        except ValueError:
+            raise ServingError(502, "INVALID_OUTPUT", "chat tool call violates the contract") from None
+        return {
+            "output_type": "chat_completion",
+            "content": content,
+            "tool_calls": calls,
+            "finish_reason": finish_reason,
+            "usage": {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"]},
+        }
 
     def _validate_modality_output(
         self,
@@ -3545,6 +4480,8 @@ class ServingService:
                 or type(usage.get("output_tokens")) is not int or not 0 < usage["output_tokens"] <= 1024):
                 raise ServingError(502, "INVALID_OUTPUT", "assistant text or usage violates the contract")
             return {"output_type": "assistant_text", "content": content, "usage": usage}
+        if self._is_chat_key(capability_key):
+            return self._validate_chat_output(result)
         if capability_key == "document.ocr":
             text = result.get("text")
             pages = result.get("pages")
@@ -3596,25 +4533,17 @@ class ServingService:
             }
         raise ServingError(409, "CAPABILITY_UNAVAILABLE", "unsupported modality capability")
 
-    def invoke_modality(
+    def _open_gateway_request(
         self,
         capability_key: str,
         payload: dict[str, Any],
-        client: ServiceClient,
-        *,
-        selected_deployment: CapabilityDeployment | None = None,
-        selected_route: str | None = None,
-    ) -> tuple[dict[str, Any], uuid.UUID, GatewayExecution]:
-        context = DispatchContext.for_service_client(client.id, client.name, client.workload_priority)
-        started = time.perf_counter()
-        resolution_started = time.perf_counter()
-        if selected_deployment is not None:
-            if self._capability_key(selected_deployment) != capability_key:
-                raise ServingError(409, "CAPABILITY_NOT_AUTHORIZED", "selected deployment implements a different capability")
-            deployment, experiment_route = selected_deployment, selected_route or "stable"
-        else:
-            deployment, experiment_route = self._experimental_deployment(capability_key)
-        resolution_ms = (time.perf_counter() - resolution_started) * 1000
+        context: DispatchContext,
+        deployment: CapabilityDeployment,
+        experiment_route: str,
+    ) -> tuple[GatewayRequest, uuid.UUID, int]:
+        """Queue limits, then the queued gateway request row (no content, only its shape)."""
+
+        capability_version = self._deployment_contract_version(deployment)
         if self.repo.queued_job_count(deployment.id) >= deployment.max_queue_depth:
             raise ServingError(429, "QUEUE_FULL", "capability queue is full")
         if self.repo.active_gateway_requests() >= self.settings.scheduler_global_queue_limit:
@@ -3639,7 +4568,7 @@ class ServingService:
                 request_id=request_id,
                 service_client_id=context.service_client_id,
                 capability_key=capability_key,
-                capability_version=1,
+                capability_version=capability_version,
                 capability_deployment_id=deployment.id,
                 compute_node_id=deployment.compute_node_id,
                 status="queued",
@@ -3661,10 +4590,102 @@ class ServingService:
             )
         )
         self._commit()
-        deadline = time.monotonic() + self.settings.gateway_request_timeout_seconds
+        return record, request_id, input_count
+
+    def _release_failed_request(
+        self,
+        record_id: uuid.UUID,
+        deployment_id: uuid.UUID,
+        request_id: uuid.UUID,
+        *,
+        lease_acquired: bool,
+        failure_code: str,
+        started: float,
+        status: Literal["failed", "cancelled"] = "failed",
+        cancel_job_id: uuid.UUID | None = None,
+    ) -> None:
+        """End an admitted request that did not complete, in one transaction.
+
+        The gateway side that raised `residency.active_requests` with the GPU lease is its only
+        owner: this lowers it once (fail_job never does). Order: worker job cancellation (when
+        the job still runs), GPU lease, residency counter, gateway request status.
+        """
+
+        self.session.rollback()
+        self.session.expire_all()
+        if cancel_job_id is not None:
+            self._request_job_cancellation(cancel_job_id)
+        current = self.session.get(GatewayRequest, record_id)
+        residency = self.repo.residency(deployment_id, lock=True)
+        active_lease = self.repo.lease_for_request(request_id)
+        # The counter was raised with the lease and lowered with the completed status.
+        counted = (
+            lease_acquired
+            and not (current and current.status == "completed")
+            and _lease_still_counted(active_lease)
+        )
+        if active_lease and active_lease.state not in {"released", "expired", "failed"}:
+            active_lease.state = "failed" if status == "failed" else "released"
+            active_lease.failure_code = failure_code
+            active_lease.released_at = _now()
+        if counted and residency and residency.active_requests:
+            residency.active_requests -= 1
+            if residency.state == "busy":
+                residency.state = "warm"
+        if current and current.status != "completed":
+            current.status = status
+            current.failure_code = failure_code
+            current.total_latency_ms = (time.perf_counter() - started) * 1000
+            current.finished_at = _now()
+        self._commit()
+
+    def _request_job_cancellation(self, job_id: uuid.UUID) -> None:
+        """Ask the worker to stop a gateway job: a queued job is cancelled outright; a running
+        one is flagged, which the worker reads through the serving-job cancellation endpoint."""
+
+        job = self.session.scalar(
+            select(ServingJob).where(ServingJob.id == job_id).with_for_update()
+        )
+        if job is None or job.lab_execution_run_id is not None:
+            return
+        if job.status == "queued":
+            job.status = "cancelled"
+            job.failure_code = "CANCELLED"
+            job.finished_at = _now()
+            job.payload_reference = None
+        elif job.status == "running":
+            job.result_summary = {**(job.result_summary or {}), "cancel_requested": True}
+
+    def invoke_modality(
+        self,
+        capability_key: str,
+        payload: dict[str, Any],
+        client: ServiceClient,
+        *,
+        selected_deployment: CapabilityDeployment | None = None,
+        selected_route: str | None = None,
+    ) -> tuple[dict[str, Any], uuid.UUID, GatewayExecution]:
+        context = DispatchContext.for_service_client(client.id, client.name, client.workload_priority)
+        started = time.perf_counter()
+        resolution_started = time.perf_counter()
+        if selected_deployment is not None:
+            if self._capability_key(selected_deployment) != capability_key:
+                raise ServingError(409, "CAPABILITY_NOT_AUTHORIZED", "selected deployment implements a different capability")
+            deployment, experiment_route = selected_deployment, selected_route or "stable"
+        else:
+            deployment, experiment_route = self._experimental_deployment(capability_key)
+        resolution_ms = (time.perf_counter() - resolution_started) * 1000
+        record, request_id, input_count = self._open_gateway_request(
+            capability_key, payload, context, deployment, experiment_route
+        )
+        capability_version = record.capability_version
+        deadline = time.monotonic() + self.request_deadline_seconds(
+            f"{capability_key}@{capability_version}"
+        )
         lease: ServingGpuLease | None = None
         input_reference: str | None = None
         result_reference: str | None = None
+        job_id: uuid.UUID | None = None
         try:
             scheduling_started = time.perf_counter()
             lease = self._acquire_request_lease(deployment, record, context)
@@ -3673,7 +4694,9 @@ class ServingService:
                 deployment, deadline, priority=context.workload_priority
             )
             payload_started = time.perf_counter()
-            input_reference = self._store_invocation_payload(payload)
+            input_reference = self._store_invocation_payload(
+                payload, self._payload_ttl_seconds(deployment)
+            )
             job = self._enqueue_job(
                 deployment,
                 "invoke",
@@ -3682,6 +4705,7 @@ class ServingService:
                 key_suffix=f"request-{request_id}",
                 priority=context.workload_priority,
             )
+            job_id = job.id
             payload_ms = (time.perf_counter() - payload_started) * 1000
             wait_started = time.perf_counter()
             completed, raw_result = self._wait_job(job.id, deadline)
@@ -3735,7 +4759,8 @@ class ServingService:
                 },
             }
             residency.state = "warm"
-            residency.active_requests = max(0, residency.active_requests - 1)
+            if _lease_still_counted(lease):
+                residency.active_requests = max(0, residency.active_requests - 1)
             residency.last_used_at = _now()
             lease.state = "released"
             lease.released_at = _now()
@@ -3771,26 +4796,22 @@ class ServingService:
                     ),
                 ),
             )
-        except ServingError as exc:
-            self.session.rollback()
-            self.session.expire_all()
-            current = self.session.get(GatewayRequest, record.id)
-            residency = self.repo.residency(deployment.id, lock=True)
-            active_lease = self.repo.lease_for_request(request_id)
-            if current and current.status != "completed":
-                current.status = "failed"
-                current.failure_code = exc.code
-                current.total_latency_ms = (time.perf_counter() - started) * 1000
-                current.finished_at = _now()
-            if residency and residency.active_requests:
-                residency.active_requests -= 1
-                if residency.state == "busy":
-                    residency.state = "warm"
-            if active_lease and active_lease.state not in {"released", "expired", "failed"}:
-                active_lease.state = "failed"
-                active_lease.failure_code = exc.code
-                active_lease.released_at = _now()
-            self._commit()
+        except Exception as exc:
+            # Every failure after the request row exists (scheduler, worker, output validation or
+            # an unexpected error) fails the request and releases the GPU lease and the residency
+            # counter before it propagates. A worker job still queued or running (the gateway
+            # deadline passed) is cancelled, as the stream path does: a queued job never starts,
+            # a running one is flagged and its late answer is discarded unread.
+            failure_code = exc.code if isinstance(exc, ServingError) else "INTERNAL_ERROR"
+            self._release_failed_request(
+                record.id,
+                deployment.id,
+                request_id,
+                lease_acquired=lease is not None,
+                failure_code=failure_code,
+                started=started,
+                cancel_job_id=job_id,
+            )
             raise
         finally:
             if input_reference:
@@ -3876,7 +4897,9 @@ class ServingService:
             "vision.embedding",
             "speech.transcription",
         }
-        if not capability or capability.key not in supported_capabilities:
+        if not capability or (
+            capability.key not in supported_capabilities and not self._is_chat_key(capability.key)
+        ):
             raise ServingError(409, "CAPABILITY_UNAVAILABLE", "serving capability is unsupported")
         input_value: list[str] | None = None
         input_type = "raw"
@@ -3907,6 +4930,11 @@ class ServingService:
                             "speech.transcription",
                         }
                         and isinstance(transient, dict)
+                    )
+                    or (
+                        self._is_chat_key(capability.key)
+                        and isinstance(transient, dict)
+                        and transient.get("kind") == "chat"
                     )
                 )
             )
@@ -4009,7 +5037,10 @@ class ServingService:
         job.status = "running"
         job.attempt_count += 1
         job.lease_token_hash = hashlib.sha256(token.encode()).hexdigest()
-        job.lease_expires_at = now + timedelta(seconds=self.settings.serving_job_lease_seconds)
+        lease_seconds = self._job_lease_seconds(deployment)
+        if job.operation == "load":
+            lease_seconds = max(lease_seconds, LOAD_JOB_LEASE_SECONDS)
+        job.lease_expires_at = now + timedelta(seconds=lease_seconds)
         job.started_at = job.started_at or now
         if lab_run is not None and job.operation == "invoke":
             lab_run.status = "running"
@@ -4088,6 +5119,17 @@ class ServingService:
         job = self.session.scalar(
             select(ServingJob).where(ServingJob.id == job_id).with_for_update()
         )
+        if (
+            job
+            and job.lab_execution_run_id is None
+            and job.gateway_request_id is not None
+            and job.operation == "invoke"
+            and job.status == "running"
+        ):
+            # A gateway job: the gateway flags it when its client is gone (stream_chat).
+            self._assert_job_lease(job, node, request.lease_token)
+            self._commit()
+            return AgentServingJobCancellationStatus(cancel_requested=_cancel_requested(job))
         if not job or job.lab_execution_run_id is None or job.status != "running":
             raise ServingError(404, "SERVING_JOB_NOT_FOUND", "LAB serving job was not found")
         self._assert_job_lease(job, node, request.lease_token)
@@ -4128,6 +5170,14 @@ class ServingService:
         job = self.session.scalar(
             select(ServingJob).where(ServingJob.id == job_id).with_for_update()
         )
+        if job and job.lab_execution_run_id is None and job.gateway_request_id is not None:
+            self._assert_job_lease(job, node, request.lease_token)
+            if job.operation != "invoke" or not _cancel_requested(job):
+                raise ServingError(
+                    409, "CANCEL_NOT_REQUESTED", "worker cancellation was not requested"
+                )
+            self._finish_cancelled_job(job, request.state)
+            return job
         if not job or job.lab_execution_run_id is None:
             raise ServingError(404, "SERVING_JOB_NOT_FOUND", "LAB serving job was not found")
         self._assert_job_lease(job, node, request.lease_token)
@@ -4193,6 +5243,10 @@ class ServingService:
         if not job:
             raise ServingError(404, "SERVING_JOB_NOT_FOUND", "serving job was not found")
         self._assert_job_lease(job, node, request.lease_token)
+        if job.lab_execution_run_id is None and _cancel_requested(job):
+            # The gateway's client left before this answer was done: it is discarded unread.
+            self._finish_cancelled_job(job, request.state)
+            return job
         lab_run = (
             self.session.scalar(
                 select(LabExecutionRun)
@@ -4272,11 +5326,10 @@ class ServingService:
                     "finite": True,
                 }
             elif capability.key in {
-                "assistant.ops",
                 "document.ocr",
                 "vision.embedding",
                 "speech.transcription",
-            }:
+            } or self._is_chat_key(capability.key):
                 if job.operation == "health":
                     if result.get("status") != "passed":
                         raise ServingError(502, "HEALTHCHECK_FAILED", "worker health probe failed")
@@ -4287,11 +5340,19 @@ class ServingService:
                         "content_logged": False,
                     }
                 else:
-                    transient_input = (
+                    stored_input = (
                         self.payload_store.get(job.payload_reference)
                         if job.payload_reference
-                        else {}
-                    ) or {}
+                        else None
+                    )
+                    if (stored_input is None and capability.key != "assistant.ops"
+                            and self._is_chat_key(capability.key)):
+                        self._fail_expired_chat_payload(job, residency)
+                        raise ServingError(
+                            409, "REQUEST_PAYLOAD_EXPIRED",
+                            "chat request payload expired before completion",
+                        )
+                    transient_input = stored_input or {}
                     expected_count = (
                         len(transient_input.get("items", []))
                         if capability.key == "vision.embedding"
@@ -4302,6 +5363,9 @@ class ServingService:
                     )
                     if capability.key == "assistant.ops" and transient_result["usage"]["output_tokens"] > transient_input.get("max_output_tokens", 0):
                         raise ServingError(502, "INVALID_OUTPUT", "assistant output exceeds the requested token limit")
+                    if (capability.key != "assistant.ops" and self._is_chat_key(capability.key)
+                            and transient_result["usage"]["output_tokens"] > transient_input.get("max_tokens", 0)):
+                        raise ServingError(502, "INVALID_OUTPUT", "chat output exceeds the requested token limit")
                     summary = {
                         "count": expected_count,
                         "output_type": result.get("output_type"),
@@ -4510,6 +5574,56 @@ class ServingService:
         SERVING_JOB_FINISHED.notify()
         return job
 
+    def _finish_cancelled_job(self, job: ServingJob, worker_state: str) -> None:
+        """Close a gateway job whose cancellation the worker reached; nothing is stored.
+
+        The gateway already released the GPU lease and lowered the residency counter when it
+        cancelled. A worker that reports itself failed leaves the residency failed (fail closed).
+        """
+
+        now = _now()
+        job.status = "cancelled"
+        job.failure_code = "CANCELLED"
+        job.finished_at = now
+        job.lease_token_hash = None
+        job.lease_expires_at = None
+        job.result_reference = None
+        job.result_summary = {"cancel_requested": True, "cancelled": True}
+        if job.payload_reference:
+            self.payload_store.delete(job.payload_reference)
+            job.payload_reference = None
+        residency = self.repo.residency(job.capability_deployment_id, lock=True)
+        if residency:
+            if worker_state == "failed":
+                residency.state = "failed"
+                residency.failure_code = "RESIDENCY_UNCERTAIN"
+                deployment = self.repo.deployment(job.capability_deployment_id)
+                if deployment:
+                    deployment.health_status = "unavailable"
+            elif residency.state == "busy" and residency.active_requests == 0:
+                residency.state = "warm"
+        self._commit()
+        SERVING_JOB_FINISHED.notify()
+
+    def _fail_expired_chat_payload(self, job: ServingJob, residency: ResidencyAllocation) -> None:
+        """Fail a chat job whose request payload is gone, so the gateway sees the expiry at once.
+
+        Without the payload the token limit cannot be checked; the output is discarded. The
+        model itself is unaffected, so the residency stays warm.
+        """
+
+        job.status = "failed"
+        job.failure_code = "REQUEST_PAYLOAD_EXPIRED"
+        job.failure_message = "chat request payload expired before completion"
+        job.finished_at = _now()
+        job.lease_token_hash = None
+        job.lease_expires_at = None
+        job.payload_reference = None
+        if residency.state == "busy":
+            residency.state = "warm"
+        self._commit()
+        SERVING_JOB_FINISHED.notify()
+
     def fail_job(
         self,
         job_id: uuid.UUID,
@@ -4553,14 +5667,24 @@ class ServingService:
             job.payload_reference = None
         if residency:
             deployment = self.repo.deployment(job.capability_deployment_id)
-            external_assistant = deployment is not None and self._capability_key(deployment) == "assistant.ops"
-            residency.state = "failed" if external_assistant else ("cold" if job.operation in {"load", "invoke"} else "failed")
-            residency.failure_code = safe_failure_code
-            residency.failure_message = None if lab_run else request.failure_message
-            residency.measured_resident_vram_bytes = (
-                0 if residency.state == "cold" else residency.measured_resident_vram_bytes
-            )
-            residency.active_requests = max(0, residency.active_requests - 1)
+            external_assistant = deployment is not None and self._is_chat_deployment(deployment)
+            if (
+                external_assistant
+                and job.operation == "invoke"
+                and safe_failure_code in CLIENT_INPUT_FAILURE_CODES
+            ):
+                # The caller's request was refused; the model stays resident and servable.
+                if residency.state == "busy":
+                    residency.state = "warm"
+            else:
+                residency.state = "failed" if external_assistant else ("cold" if job.operation in {"load", "invoke"} else "failed")
+                residency.failure_code = safe_failure_code
+                residency.failure_message = None if lab_run else request.failure_message
+                residency.measured_resident_vram_bytes = (
+                    0 if residency.state == "cold" else residency.measured_resident_vram_bytes
+                )
+            # residency.active_requests is not lowered here: the side that raised it with the GPU
+            # lease (the gateway request, or a LAB run's reservation) lowers it exactly once.
         if lab_run:
             from modelforge_api.services.lab_runs import LabRunService
 
@@ -4632,12 +5756,11 @@ class ServingService:
                     residency.resident_since = request.observed_at
                     residency.transition_reason = "WORKER_RESIDENCY_ADOPTED"
                 desired_unload = desired_unload or deployment.status == "draining"
-            for deployment in self.repo.deployments():
-                if deployment.compute_node_id != node.id or deployment.id in reported_ids:
-                    continue
-                residency = self.repo.residency(deployment.id, lock=True)
-                if residency and residency.state != "cold":
-                    if self._capability_key(deployment) == "assistant.ops":
+            for deployment, residency in self.repo.node_residencies_to_reconcile(
+                node.id, exclude_deployment_ids=reported_ids
+            ):
+                if residency.state != "cold":
+                    if self._is_chat_deployment(deployment):
                         residency.state = "failed"
                         residency.failure_code = "RESIDENCY_OWNERSHIP_UNKNOWN"
                         residency.active_requests = 0
@@ -4662,7 +5785,7 @@ class ServingService:
             if residency:
                 residency.worker_instance_id = request.worker_instance_id
                 residency.generation = request.generation
-                residency.state = "failed" if (request.state == "cold" and residency.state != "cold" and self._capability_key(deployment) == "assistant.ops") else request.state
+                residency.state = "failed" if (request.state == "cold" and residency.state != "cold" and self._is_chat_deployment(deployment)) else request.state
                 residency.load_count = max(residency.load_count, request.load_count)
                 residency.health = request.health
                 if residency.state == "cold":
@@ -4672,16 +5795,16 @@ class ServingService:
             return AgentServingStateAck(
                 desired_operation="unload" if deployment.status == "draining" else "none"
             )
-        for deployment in self.repo.deployments():
-            if deployment.compute_node_id != node.id:
-                continue
-            residency = self.repo.residency(deployment.id, lock=True)
+        for deployment, residency in self.repo.node_residencies_to_reconcile(
+            node.id,
+            exclude_deployment_ids=set(),
+            other_than_worker=request.worker_instance_id,
+        ):
             if (
-                residency
-                and residency.worker_instance_id != request.worker_instance_id
+                residency.worker_instance_id != request.worker_instance_id
                 and residency.state != "cold"
             ):
-                if self._capability_key(deployment) == "assistant.ops":
+                if self._is_chat_deployment(deployment):
                     residency.state = "failed"
                     residency.failure_code = "RESIDENCY_OWNERSHIP_UNKNOWN"
                     residency.active_requests = 0
@@ -4740,12 +5863,12 @@ class ServingService:
             deployment.draining_at = _now()
             deployment.health_status = "degraded"
             self.audit.write("DEPLOYMENT_DRAINED", "capability_deployment", str(deployment.id), {})
-        if residency.state == "cold" and self._capability_key(deployment) != "assistant.ops":
+        if residency.state == "cold" and not self._is_chat_deployment(deployment):
             self._commit()
             return self.deployment_response(deployment)
         residency.state = "draining"
         self._commit()
-        cleanup_suffix = f"{residency.load_count}-{uuid.uuid4()}" if self._capability_key(deployment) == "assistant.ops" else str(residency.load_count)
+        cleanup_suffix = f"{residency.load_count}-{uuid.uuid4()}" if self._is_chat_deployment(deployment) else str(residency.load_count)
         self._enqueue_job(
             deployment,
             "drain",
@@ -4818,13 +5941,14 @@ class ServingService:
         expired_requests = self._expire_unclaimed_gateway_requests(now)
         expired = 0
         unloads = 0
-        for deployment in self.repo.deployments():
-            # A worker report can hold several residency rows in a different
-            # order. A background sweep can revisit busy rows on the next pass.
-            residency = self.repo.residency(deployment.id, lock=True, skip_locked=True)
-            node = self.repo.node(deployment.compute_node_id)
-            if not residency:
-                continue
+        nodes: dict[uuid.UUID, ComputeNode | None] = {}
+        # A worker report can hold several residency rows in a different order. A background
+        # sweep skips busy rows and revisits them on the next pass.
+        for deployment, residency in self.repo.deployment_residencies_for_sweep():
+            # Most deployments share a node: read each node once per pass.
+            if deployment.compute_node_id not in nodes:
+                nodes[deployment.compute_node_id] = self.repo.node(deployment.compute_node_id)
+            node = nodes[deployment.compute_node_id]
             if not node or node.liveness_state != "online":
                 deployment.health_status = "unavailable"
             elif (
@@ -4835,14 +5959,18 @@ class ServingService:
                 # Repair the legacy M9 state where a successful LAB unload was
                 # persisted as unavailable even though it remained routable.
                 deployment.health_status = "ready_on_demand"
+            # A model nobody used for its warm TTL gives its memory back. `load_on_demand` used
+            # to stay resident after its first request until Ollama's own keep_alive dropped it,
+            # while the scheduler kept counting its VRAM as reserved. A model loaded but never
+            # used counts from the moment it became resident.
+            idle_since = residency.last_used_at or residency.resident_since
             if (
-                deployment.status == "stable"
-                and deployment.residency_policy == "keep_warm"
+                deployment.status in {"stable", "candidate"}
+                and deployment.residency_policy in {"keep_warm", "load_on_demand"}
                 and residency.state in {"warm", "idle"}
                 and residency.active_requests == 0
-                and residency.last_used_at
-                and _aware(residency.last_used_at) + timedelta(seconds=deployment.keep_warm_seconds)
-                <= now
+                and idle_since
+                and _aware(idle_since) + timedelta(seconds=deployment.keep_warm_seconds) <= now
             ):
                 self.request_unload(deployment.id)
                 unloads += 1

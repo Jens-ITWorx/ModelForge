@@ -30,15 +30,15 @@ export function ModelUpdateAttention({ models, onOpen }: { models: ModelSummary[
     return () => { active = false; window.clearInterval(timer); };
   }, []);
   return <section className="panel model-update-attention" aria-labelledby="recent-model-updates">
-    <h2 id="recent-model-updates">Recent model updates</h2>
-    {unavailable ? <p role="status">Update inbox unavailable. Previously received notices may be stale.</p>
-      : !loaded ? <p role="status">Loading revision notices…</p>
-      : !notices.length ? <p>No undismissed notices in recent updates. Check the inbox for watch status and history.</p>
-      : <p>Changed revisions are available to review for your chosen models.</p>}
+    <h2 id="recent-model-updates">Recente modelupdates</h2>
+    {unavailable ? <p role="status">Update-inbox niet beschikbaar. Eerder ontvangen meldingen kunnen verouderd zijn.</p>
+      : !loaded ? <p role="status">Meldingen over modelversies laden…</p>
+      : !notices.length ? <p>Geen openstaande meldingen in recente updates. Bekijk de inbox voor de controlestatus en de geschiedenis.</p>
+      : <p>Er zijn gewijzigde modelversies om te beoordelen voor je gekozen modellen.</p>}
     {notices.length ? <ul>{notices.map((notice) => <li key={notice.id}>
       {models.find((model) => model.id === notice.model_id)?.display_name ?? notice.model_id}
       {" · "}<code>{notice.candidate_commit_sha.slice(0, 12)}</code>
     </li>)}</ul> : null}
-    <button onClick={onOpen}>Open model update inbox</button>
+    <button onClick={onOpen}>Update-inbox openen</button>
   </section>;
 }

@@ -67,6 +67,15 @@ SETTING_DOCS: dict[str, SettingDoc] = {
         "SQLAlchemy URL for the non-superuser modelforge schema-owner role. Set only in the "
         "one-shot migration process; production API startup refuses when this secret is present."
     ),
+    "database_pool_size": _p(
+        "Connections the API keeps open to PostgreSQL. A gateway request waiting for a worker "
+        "(up to the chat deadline) holds none while it sleeps, so this bounds concurrent "
+        "database work, not concurrent requests."
+    ),
+    "database_max_overflow": _p(
+        "Extra PostgreSQL connections the API may open above the pool size under a burst; "
+        "they close again when returned."
+    ),
     "redis_url": _internal("Redis URL for transient request payloads and queues.", required=True),
     "cors_origins": _p(
         "Comma-separated exact origins allowed to call the API from a browser. "
@@ -146,6 +155,10 @@ SETTING_DOCS: dict[str, SettingDoc] = {
     "gateway_max_payload_bytes": _p("Maximum accepted request body size."),
     "gateway_request_timeout_seconds": _p(
         "Total time a capability invocation may take. Must exceed the queue timeout."
+    ),
+    "gateway_chat_request_timeout_seconds": _p(
+        "Total time a chat capability invocation may take, including a cold model load. Must exceed "
+        "the worker's 300 s Ollama load bound."
     ),
     "gateway_queue_timeout_seconds": _p("How long a request may wait for capacity before rejection."),
     "serving_job_lease_seconds": _p("Lease held by a serving job before it is reclaimed."),
@@ -313,7 +326,9 @@ DEPLOYMENT_DOCS: dict[str, SettingDoc] = {
     "MODELFORGE_AGENT_CA_CERT_PATH": _p("Path to the private CA certificate the agent trusts."),
     # ---------------------------------------------------------------- runtime worker
     "MODELFORGE_RUNTIME_WORKER_ARTIFACT_ROOT": _p("Artifact root as the runtime worker sees it."),
-    "MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS": _p("Worker poll interval, in seconds."),
+    "MODELFORGE_RUNTIME_WORKER_POLL_INTERVAL_SECONDS": _p(
+        "How often the worker asks for an operator-started runtime probe, in seconds (default 10)."
+    ),
     # ---------------------------------------------------------------- provenance passthrough
     "MODELFORGE_SOURCE_COMMIT": _p("Source commit reported by the deployment."),
     "MODELFORGE_SOURCE_REFERENCE": _p("Git reference reported by the deployment."),

@@ -18,7 +18,7 @@ from modelforge_api.domain.agent_protocol import (
     InventoryReport,
     TelemetryReport,
 )
-from modelforge_api.domain.hardware import NvidiaCollection
+from modelforge_api.domain.hardware import HostInventory, NvidiaCollection
 from modelforge_api.hardware.collectors import (
     NodeIdentityProvider,
     SystemHostCollector,
@@ -108,6 +108,11 @@ class NodeAgent:
         # single-use token on two node identities for the same hardware.
         self._enrollment_lock = threading.Lock()
         self._preflight_passed = False
+        # The heartbeat only proves liveness for this node's identity. Collecting the whole host
+        # (disk usage of every storage root, platform probes) every few seconds just to read the
+        # identity key is wasted work: reuse the key from the last full collection, which the
+        # inventory and telemetry loops refresh.
+        self._identity_key: str | None = None
 
     def collect_accelerators(self, *, startup: bool = False) -> NvidiaCollection:
         collection: NvidiaCollection = self.accelerator_collector.collect()
@@ -165,11 +170,16 @@ class NodeAgent:
             raise RuntimeError("enrollment did not produce a node credential")
         return self.credential
 
+    def _collect_host(self) -> HostInventory:
+        host = self.host_collector.collect()
+        self._identity_key = host.identity_key
+        return host
+
     def heartbeat_once(self, last_error: str | None = None) -> None:
         credential = self.enrolled_credential()
-        host = self.host_collector.collect()
+        identity_key = self._identity_key or self._collect_host().identity_key
         request = HeartbeatRequest(
-            identity_key=host.identity_key,
+            identity_key=identity_key,
             metadata=self.metadata(),
             observed_at=datetime.now(UTC),
             last_error=last_error,
@@ -179,7 +189,7 @@ class NodeAgent:
     def inventory_once(self) -> None:
         nvidia = self.collect_accelerators() if self._preflight_passed else self.preflight()
         credential = self.enrolled_credential()
-        host = self.host_collector.collect()
+        host = self._collect_host()
         self.state.inventory_sequence += 1
         self.state_store.save(self.state)
         request = InventoryReport(
@@ -199,7 +209,7 @@ class NodeAgent:
     def telemetry_once(self) -> None:
         nvidia = self.collect_accelerators() if self._preflight_passed else self.preflight()
         credential = self.enrolled_credential()
-        host = self.host_collector.collect()
+        host = self._collect_host()
         self.state.telemetry_sequence += 1
         self.state_store.save(self.state)
         request = TelemetryReport(

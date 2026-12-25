@@ -402,3 +402,38 @@ def test_a_failure_description_never_carries_the_response_body_or_a_credential()
     assert "mfnode_super_secret_value" not in described
     assert "forbidden" not in described
     assert described == "HTTPStatusError 403 on POST /api/v1/agent/heartbeat"
+
+
+class CountingHostCollector(HostCollector):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def collect(self) -> HostInventory:
+        self.calls += 1
+        return super().collect()
+
+
+def test_heartbeats_reuse_the_identity_from_the_last_host_collection(tmp_path: Path) -> None:
+    """A heartbeat needs only the identity key: it must not walk the disks and platform again."""
+    transport = FakeTransport()
+    host = CountingHostCollector()
+    agent = NodeAgent(
+        agent_settings(tmp_path),
+        transport=transport,
+        host_collector=host,
+        accelerator_collector=AcceleratorCollector(),
+    )
+    agent.ensure_enrolled()
+    after_enrollment = host.calls
+    for _ in range(5):
+        agent.heartbeat_once()
+    assert host.calls == after_enrollment + 1
+    agent.telemetry_once()
+    agent.heartbeat_once()
+    assert host.calls == after_enrollment + 2
+    assert {beat["identity_key"] for beat in transport.heartbeats} == {"stable-agent-node"}
+
+
+def test_artifact_jobs_are_polled_every_30_seconds_by_default(tmp_path: Path) -> None:
+    settings = AgentSettings(_env_file=None, identity_file=tmp_path / "node-id")
+    assert settings.artifact_job_poll_interval_seconds == 30

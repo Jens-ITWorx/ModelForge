@@ -3,10 +3,14 @@ import { Database, Plus, RefreshCw } from "lucide-react";
 
 import { api, ApiError, operatorCredentialReference } from "../lib/api";
 import { NodeEnrollmentWizard } from "./NodeEnrollmentWizard";
+import { formatDateTime, formatDecimal } from "../lib/format";
 import type {
   AcceleratorState, HardwareState, NodeDecommissionPreview,
   NodeDecommissionRecordCount, NodeDecommissionResult, NodeLifecyclePreview, NodeState, ObservedValue,
 } from "../types";
+
+const LIVENESS_LABELS: Record<NodeState["liveness"], string> = { online: "online", stale: "verouderd", offline: "offline", disabled: "uitgeschakeld", decommissioned: "buiten gebruik" };
+const AGENT_HEALTH_LABELS: Record<NodeState["agent_health"], string> = { healthy: "In orde", incompatible: "Incompatibel", revoked: "Ingetrokken", unknown: "onbekend" };
 
 type Props = { hardware: HardwareState | null; role: "viewer" | "operator" | "admin"; supportedProtocolVersions?: number[]; targetNodeId?: string | null; onNavigate: (key: string, deepLink?: string) => void; onChanged: (hardware: HardwareState) => void; onError: (message: string | null) => void };
 
@@ -38,12 +42,12 @@ export function HardwareWorkspace({ hardware, role, supportedProtocolVersions = 
 
   return <div className="hardware-stack">
     <section className="simple-intro">
-      <div><span className="eyebrow">HARDWARE</span><h2>Compute nodes and GPUs</h2><p>Manage node identity, accelerators, live measurements, and scheduler eligibility.</p></div>
-      <div className="onboarding-actions">{role === "admin" ? <button onClick={() => setEnrolling((value) => !value)}><Plus size={15} />Enroll node</button> : <span role="note">Only administrators can enroll compute nodes.</span>}<button onClick={() => void refresh()} disabled={refreshing}><RefreshCw size={15} className={refreshing ? "spin" : ""} />{refreshing ? "Refreshing…" : "Refresh"}</button></div>
+      <div><span className="eyebrow">Hardware</span><h2>Rekennodes en GPU's</h2><p>Beheer nodeidentiteit, accelerators, live metingen en scheduler-geschiktheid.</p></div>
+      <div className="onboarding-actions">{role === "admin" ? <button onClick={() => setEnrolling((value) => !value)}><Plus size={15} />Node inschrijven</button> : <span role="note">Alleen beheerders kunnen rekennodes inschrijven.</span>}<button onClick={() => void refresh()} disabled={refreshing}><RefreshCw size={15} className={refreshing ? "spin" : ""} />{refreshing ? "Vernieuwen…" : "Vernieuwen"}</button></div>
     </section>
-    {targetMissing ? <p role="status">Node {targetNodeId} is not in the loaded hardware index. No other node was selected.</p> : null}
+    {targetMissing ? <p role="status">Node {targetNodeId} staat niet in de geladen hardware-index. Er is geen andere node geselecteerd.</p> : null}
     {enrolling && role === "admin" ? <NodeEnrollmentWizard onClose={() => setEnrolling(false)} onHardwareChanged={onChanged} onError={onError} supportedProtocolVersions={supportedProtocolVersions} /> : null}
-    {!hardware?.nodes.length ? <EmptyState>No compute nodes are registered.</EmptyState> : <section className="node-grid">
+    {!hardware?.nodes.length ? <EmptyState>Er zijn geen rekennodes geregistreerd.</EmptyState> : <section className="node-grid">
       {hardware.nodes.map((item) => {
         const gpu = item.accelerators[0];
         return <button className="node-card panel" key={item.id} onClick={() => selectNode(item.id)}>
@@ -62,13 +66,13 @@ function NodeDetail({ node, role, onBack, onChanged, onError }: { node: NodeStat
       <div className="hardware-toolbar"><button onClick={onBack}>← Alle nodes</button><Liveness state={node.liveness} /></div>
       {node.last_connection_error ? <div className="error-banner"><strong>Waarschuwing uit agentrapport</strong><span>{node.last_connection_error}</span></div> : null}
       <article className="panel hardware-node">
-        <div className="panel-header"><div><span className="eyebrow">NODE {node.id}</span><h2>{node.hostname}</h2></div><span className={`status-chip ${node.status}`}>{node.status}</span></div>
+        <div className="panel-header"><div><span className="eyebrow">Node {node.id}</span><h2>{node.hostname}</h2></div><span className={`status-chip ${node.status}`}>{node.status}</span></div>
         <div className="property-grid">
           <Property label="Bron" value={node.observation_source.replaceAll("_", " ")} />
           <Property label="Omgeving" value={node.environment ?? "onbekend"} />
           <Property label="OS / architectuur" value={`${node.os_name ?? "onbekend"} / ${node.architecture ?? "onbekend"}`} />
-          <Property label="Agentstatus" value={node.agent_health} />
-          <Property label="Enabled" value={node.enabled ? "Enabled" : "Disabled"} />
+          <Property label="Agentstatus" value={AGENT_HEALTH_LABELS[node.agent_health] ?? node.agent_health} />
+          <Property label="Beheerstatus" value={node.enabled ? "Ingeschakeld" : "Uitgeschakeld"} />
           <Property label="Heartbeat" value={formatAge(node.last_heartbeat_at)} />
           <Property label="Inventarisleeftijd" value={formatSeconds(node.inventory_age_seconds)} />
           <Property label="Telemetrieleeftijd" value={formatSeconds(node.telemetry_age_seconds)} />
@@ -88,13 +92,13 @@ function NodeDetail({ node, role, onBack, onChanged, onError }: { node: NodeStat
       </article>
       {role === "admin"
         ? <NodeLifecyclePanel node={node} onChanged={onChanged} />
-        : <p className="node-admin-boundary" role="note">Node lifecycle actions are restricted to administrators.</p>}
+        : <p className="node-admin-boundary" role="note">Levenscyclusacties van een node zijn beperkt tot beheerders.</p>}
       {role === "admin"
         ? <NodeCredentialRecoveryPanel node={node} onChanged={onChanged} />
-        : <p className="node-admin-boundary" role="note">Credential recovery is restricted to administrators.</p>}
+        : <p className="node-admin-boundary" role="note">Credentialherstel is beperkt tot beheerders.</p>}
       {role === "admin"
         ? <NodeDecommissionPanel node={node} onChanged={onChanged} onError={onError} />
-        : <p className="node-admin-boundary" role="note">Node decommission is restricted to administrators.</p>}
+        : <p className="node-admin-boundary" role="note">Een node decommissionen is beperkt tot beheerders.</p>}
     </div>
   );
 }
@@ -125,14 +129,14 @@ function NodeLifecyclePanel({ node, onChanged }: { node: NodeState; onChanged: (
       const reviewed = await api.previewNodeLifecycle(node.id, targetEnabled, adminToken);
       if (reviewed.current_enabled !== node.enabled || reviewed.node_generation !== node.generation) {
         setPreview(null);
-        setError("Node state changed while loading the impact review. Refresh the node and review it again.");
+        setError("De nodestatus is gewijzigd tijdens het laden van de impactcontrole. Vernieuw de node en controleer opnieuw.");
         return;
       }
       setPreview(reviewed);
       setConfirmation("");
     } catch (cause) {
       setPreview(null);
-      setError(cause instanceof Error ? cause.message : "Node lifecycle impact review failed.");
+      setError(cause instanceof Error ? cause.message : "Impactcontrole van de nodelevenscyclus is mislukt.");
     } finally {
       setBusy(false);
     }
@@ -160,20 +164,20 @@ function NodeLifecyclePanel({ node, onChanged }: { node: NodeState; onChanged: (
       setPreview(null);
       setConfirmation("");
       setNotice(changed.enabled
-        ? "Node enabled. It remains offline until a fresh authenticated heartbeat; protocol and health readiness are unverified."
-        : "Node disabled. It will reject agent heartbeats until an administrator enables it again.");
+        ? "Node ingeschakeld. Hij blijft offline tot een nieuwe geauthenticeerde heartbeat; protocol en gezondheid zijn nog niet geverifieerd."
+        : "Node uitgeschakeld. Hij weigert agent-heartbeats tot een beheerder hem weer inschakelt.");
       try {
         await onChanged();
       } catch {
-        setError("The lifecycle change succeeded, but node status could not refresh. Refresh before taking another action.");
+        setError("De levenscyclus-wijziging is gelukt, maar de nodestatus kon niet worden vernieuwd. Vernieuw voordat je nog een actie uitvoert.");
       }
     } catch (cause) {
       setPreview(null);
       if (cause instanceof ApiError && cause.status === 409) {
-        setError("Node state or dependencies changed after review. The transition was not retried; refresh status and review impact again.");
+        setError("Nodestatus of afhankelijkheden zijn na de controle gewijzigd. De overgang is niet opnieuw geprobeerd; vernieuw de status en controleer de impact opnieuw.");
         try { await onChanged(); } catch { /* Keep the fail-closed message if the refresh also fails. */ }
       } else if (!(cause instanceof ApiError) || cause.status >= 500) {
-        setError("The request outcome is uncertain. Refresh node status and check the admin audit timeline before another lifecycle action.");
+        setError("De uitkomst van het verzoek is onzeker. Vernieuw de nodestatus en controleer de audit-tijdlijn voordat je nog een levenscyclusactie uitvoert.");
         try { await onChanged(); } catch { /* The error above already directs the operator to reconcile state. */ }
       } else {
         setError(cause.message);
@@ -185,23 +189,23 @@ function NodeLifecyclePanel({ node, onChanged }: { node: NodeState; onChanged: (
 
   return (
     <section className="panel node-lifecycle-panel">
-      <span className="eyebrow">NODE LIFECYCLE · ADMIN ONLY</span>
-      <h2>{node.decommissioned_at ? "Node identity is terminal" : "Enable or disable node"}</h2>
+      <span className="eyebrow">Nodelevenscyclus · alleen beheerders</span>
+      <h2>{node.decommissioned_at ? "Node-identiteit is definitief" : "Node in- of uitschakelen"}</h2>
       {node.decommissioned_at ? (
-        <p>A decommissioned node cannot be enabled. Recovery requires a separate identity and audited enrollment.</p>
+        <p>Een gedecommissioneerde node kan niet worden ingeschakeld. Herstel vereist een aparte identiteit en een geauditeerde inschrijving.</p>
       ) : (
         <>
-          <p>Disable blocks new agent heartbeats and work. Active deployments, jobs, leases, requests, probes and other dependencies must be resolved first. Enabling leaves a remote node offline until it sends a fresh authenticated heartbeat.</p>
-          {error ? <div className="error-banner" role="alert"><strong>Node lifecycle</strong><span>{error}</span></div> : null}
+          <p>Uitschakelen blokkeert nieuwe agent-heartbeats en nieuw werk. Actieve deployments, taken, leases, verzoeken, probes en andere afhankelijkheden moeten eerst zijn afgehandeld. Na inschakelen blijft een externe node offline tot hij een nieuwe geauthenticeerde heartbeat stuurt.</p>
+          {error ? <div className="error-banner" role="alert"><strong>Nodelevenscyclus</strong><span>{error}</span></div> : null}
           {notice ? <p className="node-lifecycle-notice" role="status">{notice}</p> : null}
-          {!sessionCredential ? <label>Admin API key<input type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label> : null}
+          {!sessionCredential ? <label>Admin-API-sleutel<input type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label> : null}
           <button onClick={() => void reviewImpact()} disabled={busy || !adminToken}>
-            {busy ? "Reviewing…" : `Review ${targetEnabled ? "enable" : "disable"} impact`}
+            {busy ? "Controleren…" : `Impact van ${targetEnabled ? "inschakelen" : "uitschakelen"} controleren`}
           </button>
           {preview ? <div className="node-lifecycle-preview" aria-live="polite">
             <div className={`decommission-verdict ${preview.can_apply ? "safe" : "blocked"}`}>
-              <strong>{preview.can_apply ? "No blocking dependencies found" : `${preview.blockers.length} blocker(s)`}</strong>
-              <span>{preview.current_enabled ? "Enabled" : "Disabled"} · liveness {preview.current_liveness} · generation {preview.node_generation}</span>
+              <strong>{preview.can_apply ? "Geen blokkerende afhankelijkheden gevonden" : `${preview.blockers.length} blokkering(en)`}</strong>
+              <span>{preview.current_enabled ? "Ingeschakeld" : "Uitgeschakeld"} · liveness {LIVENESS_LABELS[preview.current_liveness] ?? preview.current_liveness} · generatie {preview.node_generation}</span>
             </div>
             {preview.blockers.length ? <ul className="node-lifecycle-blockers">
               {preview.blockers.map((blocker) => <li key={`${blocker.code}-${blocker.record_type}`}>
@@ -209,16 +213,16 @@ function NodeLifecyclePanel({ node, onChanged }: { node: NodeState; onChanged: (
               </li>)}
             </ul> : null}
             {preview.target_enabled && preview.agent_evidence_after_enable === "awaiting_fresh_authenticated_heartbeat"
-              ? <p className="node-admin-boundary">Agent credential, protocol and health readiness remain unknown until a fresh authenticated heartbeat is accepted.</p>
+              ? <p className="node-admin-boundary">Agentcredential, protocol en gezondheid blijven onbekend tot een nieuwe geauthenticeerde heartbeat is geaccepteerd.</p>
               : null}
             {preview.can_apply ? <div className="node-lifecycle-confirmation">
-              <label>Operator identity<input value={operator} onChange={(event) => setOperator(event.target.value)} /></label>
-              <label>Reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-              <label>Type the persisted node identity <code>{preview.persisted_identity}</code><input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" /></label>
+              <label>Identiteit van de operator<input value={operator} onChange={(event) => setOperator(event.target.value)} /></label>
+              <label>Reden voor de wijziging<textarea value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+              <label>Typ de persistente node-identiteit <code>{preview.persisted_identity}</code><input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" /></label>
               <button onClick={() => void applyChange()} disabled={busy || !operator.trim() || reason.trim().length < 10 || confirmation !== preview.persisted_identity}>
-                {busy ? "Applying…" : `Confirm ${preview.target_enabled ? "enable" : "disable"}`}
+                {busy ? "Toepassen…" : `${preview.target_enabled ? "Inschakelen" : "Uitschakelen"} bevestigen`}
               </button>
-            </div> : <p className="node-admin-boundary">Resolve each blocker, then review the impact again. No transition is available from this preview.</p>}
+            </div> : <p className="node-admin-boundary">Los elke blokkering op en controleer daarna de impact opnieuw. Vanuit deze controle is geen overgang beschikbaar.</p>}
           </div> : null}
         </>
       )}
@@ -245,7 +249,7 @@ function NodeCredentialRecoveryPanel({ node, onChanged }: { node: NodeState; onC
       const issued = await api.rotateNodeCredential(node.id, adminToken);
       if (issued.node_id !== node.id || !issued.node_credential || !issued.credential_id) {
         setRotationUncertain(true);
-        setLocalError("No credential was accepted for this node. The API response did not match the request, so the rotation may have completed on another identity. Check the admin audit timeline and node status first. If the secret was lost after a completed rotation, only start a new confirmed rotation when an administrator can install its replacement; do not assume the old credential still works.");
+        setLocalError("Er is geen credential geaccepteerd voor deze node. Het API-antwoord kwam niet overeen met het verzoek, dus de rotatie is mogelijk op een andere identiteit voltooid. Controleer eerst de audit-tijdlijn en de nodestatus. Als het geheim verloren ging na een voltooide rotatie, start dan alleen een nieuwe bevestigde rotatie wanneer een beheerder de vervanging kan installeren; ga er niet van uit dat de oude credential nog werkt.");
         setAdminToken(sessionCredential);
         return;
       }
@@ -259,8 +263,8 @@ function NodeCredentialRecoveryPanel({ node, onChanged }: { node: NodeState; onC
       setRotationUncertain(ambiguous);
       if (ambiguous) setAdminToken(sessionCredential);
       setLocalError(ambiguous
-        ? "No credential was returned. The request may have completed the rotation before the response was lost. Check the admin audit timeline for NODE_CREDENTIAL_ROTATED and review node status first. If the secret was lost after a completed rotation, only start a new confirmed rotation when an administrator can install its replacement; do not assume the old credential still works."
-        : cause instanceof Error ? cause.message : "Node credential rotation was rejected.");
+        ? "Er is geen credential teruggekomen. Het verzoek heeft de rotatie mogelijk voltooid voordat het antwoord verloren ging. Controleer de audit-tijdlijn op NODE_CREDENTIAL_ROTATED en bekijk eerst de nodestatus. Als het geheim verloren ging na een voltooide rotatie, start dan alleen een nieuwe bevestigde rotatie wanneer een beheerder de vervanging kan installeren; ga er niet van uit dat de oude credential nog werkt."
+        : cause instanceof Error ? cause.message : "Rotatie van de nodecredential is geweigerd.");
     } finally {
       setBusy(false);
     }
@@ -275,7 +279,7 @@ function NodeCredentialRecoveryPanel({ node, onChanged }: { node: NodeState; onC
     try {
       await onChanged();
     } catch {
-      setLocalError("The rotation succeeded and this view cleared the one-time value, but node status could not refresh. Check publication and the audit timeline before considering another rotation.");
+      setLocalError("De rotatie is gelukt en deze weergave heeft de eenmalige waarde gewist, maar de nodestatus kon niet worden vernieuwd. Controleer de publicatie en de audit-tijdlijn voordat je een nieuwe rotatie overweegt.");
     } finally {
       setBusy(false);
     }
@@ -284,45 +288,45 @@ function NodeCredentialRecoveryPanel({ node, onChanged }: { node: NodeState; onC
   if (node.observation_source !== "remote_agent") {
     return (
       <section className="panel node-recovery-panel">
-        <span className="eyebrow">CREDENTIAL RECOVERY</span><h2>Remote agent credential</h2>
-        <p>This node is observed locally and has no remote agent credential to rotate.</p>
+        <span className="eyebrow">Credentialherstel</span><h2>Credential van externe agent</h2>
+        <p>Deze node wordt lokaal geobserveerd en heeft geen credential van een externe agent om te roteren.</p>
       </section>
     );
   }
   if (node.decommissioned_at) {
     return (
       <section className="panel node-recovery-panel">
-        <span className="eyebrow">CREDENTIAL RECOVERY</span><h2>Node identity is terminal</h2>
-        <p>A decommissioned node cannot receive a replacement credential. Follow the node recovery runbook for a different identity.</p>
+        <span className="eyebrow">Credentialherstel</span><h2>Node-identiteit is definitief</h2>
+        <p>Een gedecommissioneerde node kan geen vervangende credential krijgen. Volg het noderecovery-runbook voor een andere identiteit.</p>
       </section>
     );
   }
 
   return (
     <section className="panel node-recovery-panel">
-      <span className="eyebrow">CREDENTIAL RECOVERY · ADMIN ONLY</span>
-      <h2>Rotate node credential</h2>
-      <p>The current credential is revoked immediately. The agent cannot publish until you install this new secret in <code>/data/state/node-credential</code> and recreate the agent. Use this only when the current credential may be lost or compromised.</p>
-      {!node.enabled ? <p className="node-admin-boundary" role="note">This node is disabled. Rotation does not enable it; a separate admin lifecycle action is required before it can publish.</p> : null}
-      {localError ? <div className="error-banner" role="alert"><strong>Credential rotation</strong><span>{localError}</span></div> : null}
-      {rotationUncertain ? <p className="node-admin-boundary">Rotation outcome is uncertain. Review the admin audit timeline and node state before opening a new rotation attempt.</p> : null}
+      <span className="eyebrow">Credentialherstel · alleen beheerders</span>
+      <h2>Nodecredential roteren</h2>
+      <p>De huidige credential wordt direct ingetrokken. De agent kan niet publiceren tot je dit nieuwe geheim installeert in <code>/data/state/node-credential</code> en de agent opnieuw aanmaakt. Gebruik dit alleen als de huidige credential mogelijk kwijt of gecompromitteerd is.</p>
+      {!node.enabled ? <p className="node-admin-boundary" role="note">Deze node is uitgeschakeld. Rotatie schakelt hem niet in; daarvoor is een aparte levenscyclusactie van een beheerder nodig voordat hij kan publiceren.</p> : null}
+      {localError ? <div className="error-banner" role="alert"><strong>Credentialrotatie</strong><span>{localError}</span></div> : null}
+      {rotationUncertain ? <p className="node-admin-boundary">De uitkomst van de rotatie is onzeker. Bekijk de audit-tijdlijn en de nodestatus voordat je een nieuwe rotatiepoging start.</p> : null}
       {credential ? (
         <div className="node-credential-reveal" aria-live="polite">
-          <label>One-time node credential<textarea aria-label="One-time node credential" readOnly autoComplete="off" spellCheck={false} rows={3} value={credential} /></label>
-          <p>Credential ID: <code>{credentialId}</code>. Store the secret in the protected agent state file now. It cannot be retrieved again after hiding this view.</p>
-          <button onClick={() => { setCredential(null); setCredentialId(null); }}>Hide and clear credential</button>
-          <button onClick={() => void refreshAfterInstall()} disabled={busy}>{busy ? "Refreshing…" : "I installed the replacement — clear and refresh status"}</button>
+          <label>Eenmalige nodecredential<textarea aria-label="Eenmalige nodecredential" readOnly autoComplete="off" spellCheck={false} rows={3} value={credential} /></label>
+          <p>Credential-ID: <code>{credentialId}</code>. Sla het geheim nu op in het beveiligde statusbestand van de agent. Het kan niet opnieuw worden opgehaald nadat je deze weergave verbergt.</p>
+          <button onClick={() => { setCredential(null); setCredentialId(null); }}>Verbergen en credential wissen</button>
+          <button onClick={() => void refreshAfterInstall()} disabled={busy}>{busy ? "Vernieuwen…" : "Ik heb de vervanging geïnstalleerd — wissen en status vernieuwen"}</button>
         </div>
       ) : rotationSucceeded ? (
         <div className="node-credential-reveal" aria-live="polite">
-          <p>The replacement secret has been cleared from this view. If it was not installed first, the agent cannot publish; do not rotate again until the audit and recovery plan are reviewed.</p>
-          <button onClick={() => void refreshAfterInstall()} disabled={busy}>{busy ? "Refreshing…" : "Refresh node status"}</button>
+          <p>Het vervangende geheim is uit deze weergave gewist. Als het niet eerst is geïnstalleerd, kan de agent niet publiceren; roteer niet opnieuw voordat de audit en het herstelplan zijn bekeken.</p>
+          <button onClick={() => void refreshAfterInstall()} disabled={busy}>{busy ? "Vernieuwen…" : "Nodestatus vernieuwen"}</button>
         </div>
       ) : rotationUncertain ? null : (
         <div className="node-recovery-form">
-          {!sessionCredential ? <label>Admin API key<input type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label> : null}
-          <label>Confirm by entering the node ID <code>{node.id}</code><input autoComplete="off" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
-          <button onClick={() => void rotate()} disabled={busy || !adminToken || confirmation.trim() !== node.id}>{busy ? "Rotating…" : "Rotate node credential"}</button>
+          {!sessionCredential ? <label>Admin-API-sleutel<input type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label> : null}
+          <label>Bevestig door de node-ID in te voeren <code>{node.id}</code><input autoComplete="off" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+          <button onClick={() => void rotate()} disabled={busy || !adminToken || confirmation.trim() !== node.id}>{busy ? "Roteren…" : "Nodecredential roteren"}</button>
         </div>
       )}
     </section>
@@ -359,15 +363,15 @@ function NodeDecommissionPanel({ node, onChanged, onError }: { node: NodeState; 
     } finally { setBusy(false); }
   }
 
-  if (node.decommissioned_at || result) return <section className="panel danger-zone decommission-complete"><span className="eyebrow">DEFINITIEF UIT DIENST</span><h2>Node gedecommissioneerd</h2><p>Oude credentials zijn ingetrokken en deze identiteit kan niet automatisch terug online komen.</p><div className="property-grid compact"><Property label="Wanneer" value={new Date(result?.decommissioned_at ?? node.decommissioned_at!).toLocaleString()} /><Property label="Operator" value={(node.decommissioned_by ?? operator) || "zie audit"} /><Property label="Operatie" value={result?.operation_id ?? "zie geschiedenis"} /><Property label="Reden" value={(node.decommission_reason ?? reason) || "zie audit"} /></div></section>;
+  if (node.decommissioned_at || result) return <section className="panel danger-zone decommission-complete"><span className="eyebrow">Definitief uit dienst</span><h2>Node gedecommissioneerd</h2><p>Oude credentials zijn ingetrokken en deze identiteit kan niet automatisch terug online komen.</p><div className="property-grid compact"><Property label="Wanneer" value={formatDateTime(result?.decommissioned_at ?? node.decommissioned_at!)} /><Property label="Operator" value={(node.decommissioned_by ?? operator) || "zie audit"} /><Property label="Operatie" value={result?.operation_id ?? "zie geschiedenis"} /><Property label="Reden" value={(node.decommission_reason ?? reason) || "zie audit"} /></div></section>;
   return (
     <section className="panel danger-zone">
-      <span className="eyebrow">GEVAARZONE · GECONTROLEERDE LIFECYCLE</span>
+      <span className="eyebrow">Gevaarzone · gecontroleerde lifecycle</span>
       <h2>Deze node decommissionen</h2>
-      <p>Dit is geen gewone delete. Eerst wordt gecontroleerd of workloads, residency, leases, approvals, migraties of productie nog van deze node afhangen.</p>
+      <p>Dit is geen gewone delete. Eerst wordt gecontroleerd of workloads, residentie, leases, goedkeuringen, migraties of productie nog van deze node afhangen.</p>
       {localError ? <div className="error-banner" role="alert"><strong>Decommission geweigerd</strong><span>{localError}</span></div> : null}
       <div className="decommission-form">
-        {!sessionCredential ? <label>Operator API key<input type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label> : null}
+        {!sessionCredential ? <label>API-sleutel operator<input type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label> : null}
         <label>Operatoridentiteit<input value={operator} onChange={(event) => setOperator(event.target.value)} /></label>
         <label className="wide">Reden<textarea value={reason} onChange={(event) => setReason(event.target.value)} /></label>
         <button onClick={() => void loadPreview()} disabled={busy || !adminToken}>{busy ? "Controleren…" : "Impact controleren"}</button>
@@ -383,12 +387,12 @@ function NodeDecommissionPanel({ node, onChanged, onError }: { node: NodeState; 
 }
 
 function DecommissionCounts({ title, rows }: { title: string; rows: NodeDecommissionRecordCount[] }) { return <div><h3>{title}</h3><dl>{rows.map((row) => <div key={`${row.record_type}-${row.action}`}><dt>{row.record_type.replaceAll("_", " ")}</dt><dd>{row.count} · {row.action.replaceAll("_", " ")}</dd></div>)}</dl></div>; }
-function Liveness({ state }: { state: NodeState["liveness"] }) { return <span className={`liveness ${state}`}><i />{state}</span>; }
+function Liveness({ state }: { state: NodeState["liveness"] }) { return <span className={`liveness ${state}`}><i />{LIVENESS_LABELS[state] ?? state}</span>; }
 function eligibility(node: NodeState): string[] { return [node.production_eligible && "productie", node.lab_eligible && "lab", node.benchmark_eligible && "benchmark"].filter((value): value is string => Boolean(value)); }
 function formatAge(value?: string | null): string { if (!value) return "nooit"; const seconds = Math.max(0, Math.round((Date.now() - new Date(value).getTime()) / 1000)); return `${formatSeconds(seconds)} geleden`; }
 function formatSeconds(value?: number | null): string { if (value == null) return "onbekend"; if (value < 60) return `${value}s`; if (value < 3600) return `${Math.floor(value / 60)}m`; return `${Math.floor(value / 3600)}u`; }
 function formatObserved<T>(observation?: ObservedValue<T> | null): string { if (!observation || observation.availability !== "known") return observation?.availability?.replaceAll("_", " ") ?? "onbekend"; return String(observation.value); }
-function formatObservedBytes(observation?: ObservedValue<number> | null): string { return observation?.availability === "known" && observation.value != null ? `${(observation.value / 1024 ** 3).toFixed(1)} GB` : formatObserved(observation); }
+function formatObservedBytes(observation?: ObservedValue<number> | null): string { return observation?.availability === "known" && observation.value != null ? `${formatDecimal(observation.value / 1024 ** 3, 1)} GiB` : formatObserved(observation); }
 function Meter({ value }: { value?: ObservedValue<number> | null }) { const percent = value?.availability === "known" && value.value != null ? Math.max(0, Math.min(100, value.value)) : null; return <div className="meter" aria-label={percent == null ? formatObserved(value) : `${percent}%`}><span style={{ width: percent == null ? "0%" : `${percent}%` }} /></div>; }
 function Property({ label, value }: { label: string; value: string }) { return <div className="property"><span>{label}</span><strong>{value}</strong></div>; }
 function GpuCard({ gpu }: { gpu: AcceleratorState }) {

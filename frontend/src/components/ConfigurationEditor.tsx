@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ConfigurationCatalog, type ConfigurationProposal, type ConfigurationRevision } from "../lib/api";
 import { configurationSourceText, configurationValidationText } from "./configurationValidation";
+import { formatDateTime } from "../lib/format";
 
 export function ConfigurationEditor({ catalog, onApplied, role = "admin" }: { catalog: ConfigurationCatalog; onApplied: () => Promise<void>; role?: "viewer" | "operator" | "admin" }) {
   const editable = catalog.settings.filter((setting) => setting.editable);
@@ -25,7 +26,7 @@ export function ConfigurationEditor({ catalog, onApplied, role = "admin" }: { ca
     setBusy(true); setError(null);
     try { await action(); }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Configuration operation failed");
+      setError(cause instanceof Error ? cause.message : "Configuratieactie mislukt");
       setProposal(null); setConfirmed(false);
     } finally { setBusy(false); }
   }
@@ -37,7 +38,7 @@ export function ConfigurationEditor({ catalog, onApplied, role = "admin" }: { ca
       for (const [key, raw] of Object.entries(draft)) {
         if (raw === null) changes[key] = null;
         else {
-          if (!raw.trim() || !Number.isFinite(Number(raw))) throw new Error(`${key} needs a finite number`);
+          if (!raw.trim() || !Number.isFinite(Number(raw))) throw new Error(`${key} vraagt een eindig getal`);
           changes[key] = Number(raw);
         }
       }
@@ -51,7 +52,7 @@ export function ConfigurationEditor({ catalog, onApplied, role = "admin" }: { ca
     await run(async () => {
       const result = await api.configurationApply(proposal);
       setProposal(null); setConfirmed(false); setDraft({}); setHistory(null);
-      setApplied(`Revision ${result.revision} accepted for new serving requests by ${result.acknowledged_by}.`);
+      setApplied(`Revisie ${result.revision} aanvaard voor nieuwe serving-aanvragen door ${result.acknowledged_by}.`);
       await onApplied();
     });
   }
@@ -60,11 +61,11 @@ export function ConfigurationEditor({ catalog, onApplied, role = "admin" }: { ca
     setDraft({}); setConfirmed(false); setApplied(null); setProposal(next);
   }
 
-  return <section className="panel configuration-editor" aria-label="Manage configuration">
-    <div className="operations-section-title"><div><span className="eyebrow">REVISION {catalog.revision}</span><h2>Change serving settings</h2><p>Preview the impact, then apply a validated snapshot for new requests. Deployment and security settings remain managed by the installation.</p></div></div>
-    {role !== "admin" ? <p role="status">{role === "viewer" ? "Viewer access: inspect settings, history and exports. An operator can preview changes." : "Operator access: preview changes and ask an administrator to apply them."}</p> : null}
+  return <section className="panel configuration-editor" aria-label="Configuratie beheren">
+    <div className="operations-section-title"><div><span className="eyebrow">Revisie {catalog.revision}</span><h2>Servinginstellingen wijzigen</h2><p>Bekijk eerst de impact en pas dan een gevalideerde momentopname toe voor nieuwe aanvragen. Deployment- en beveiligingsinstellingen blijven beheerd door de installatie.</p></div></div>
+    {role !== "admin" ? <p role="status">{role === "viewer" ? "Viewer-toegang: bekijk instellingen, geschiedenis en exports. Een operator kan wijzigingen in voorvertoning bekijken." : "Operator-toegang: bekijk wijzigingen in voorvertoning en vraag een beheerder om ze toe te passen."}</p> : null}
     <fieldset disabled={busy || role === "viewer"} className="configuration-fields">
-      <legend>Safe overrides</legend>
+      <legend>Veilige overschrijvingen</legend>
       {editable.map((setting) => {
         const validation = configurationValidationText(setting, catalog.settings);
         return <div key={setting.key} className="configuration-field">
@@ -75,54 +76,54 @@ export function ConfigurationEditor({ catalog, onApplied, role = "admin" }: { ca
             max={typeof setting.validation_rules?.maximum === "number" ? setting.validation_rules.maximum : undefined}
             aria-describedby={validation ? `validation-editor-${setting.key}` : undefined}
             value={draft[setting.key] === null ? "" : draft[setting.key] ?? String(setting.value ?? "")}
-            placeholder={draft[setting.key] === null ? "Use deployment value" : ""}
+            placeholder={draft[setting.key] === null ? "Deployment-waarde gebruiken" : ""}
             onChange={(event) => { invalidate(); setDraft({ ...draft, [setting.key]: event.target.value }); }} />
           <button type="button" className="standalone-action" disabled={setting.source !== "operator_override" && draft[setting.key] === undefined}
-            onClick={() => { invalidate(); setDraft({ ...draft, [setting.key]: null }); }}>Use deployment value</button>
+            onClick={() => { invalidate(); setDraft({ ...draft, [setting.key]: null }); }}>Deployment-waarde gebruiken</button>
         </div>;
       })}
-      <button type="button" className="standalone-action" disabled={!Object.keys(draft).length} onClick={() => void preview()}>Preview changes</button>
+      <button type="button" className="standalone-action" disabled={!Object.keys(draft).length} onClick={() => void preview()}>Voorvertoning van wijzigingen</button>
     </fieldset>
 
-    {error ? <div className="error-banner" role="alert">{error}. Refresh the catalog before retrying a stale proposal.</div> : null}
+    {error ? <div className="error-banner" role="alert">{error}. Vernieuw de catalogus voordat je een verouderd voorstel opnieuw probeert.</div> : null}
     {applied ? <p className="configuration-feedback" role="status">{applied}</p> : null}
-    {busy ? <p role="status">Checking configuration…</p> : null}
-    {proposal ? <section ref={previewElement} tabIndex={-1} className="configuration-preview" aria-label="Configuration change preview">
-      <h3>Review proposed revision</h3><p>{proposal.preview.impact}</p>
+    {busy ? <p role="status">Configuratie controleren…</p> : null}
+    {proposal ? <section ref={previewElement} tabIndex={-1} className="configuration-preview" aria-label="Voorvertoning van configuratiewijziging">
+      <h3>Voorgestelde revisie nakijken</h3><p>{proposal.preview.impact}</p>
       <dl className="configuration-diff">{proposal.preview.differences.map((difference) => <div key={difference.key}>
         <dt>{difference.key}</dt><dd>{difference.before} → <strong>{difference.after}</strong><span>{configurationSourceText(difference.source_before)} → {configurationSourceText(difference.source_after)}</span></dd>
       </div>)}</dl>
       <p>{proposal.preview.rollback}</p>
       <label className="configuration-confirm"><input type="checkbox" checked={confirmed} disabled={busy || role !== "admin"}
-        onChange={(event) => setConfirmed(event.target.checked)} />I reviewed the impact and authorize this change.</label>
-      <button className="standalone-action" disabled={busy || !confirmed || role !== "admin"} onClick={() => void apply()}>Apply reviewed changes</button>
-      <button className="standalone-action" disabled={busy} onClick={invalidate}>Discard proposal</button>
+        onChange={(event) => setConfirmed(event.target.checked)} />Ik heb de impact nagekeken en keur deze wijziging goed.</label>
+      <button className="standalone-action" disabled={busy || !confirmed || role !== "admin"} onClick={() => void apply()}>Nagekeken wijzigingen toepassen</button>
+      <button className="standalone-action" disabled={busy} onClick={invalidate}>Voorstel verwerpen</button>
     </section> : null}
 
-    <details className="configuration-transfer"><summary>Revision history and rollback</summary>
-      <p>Restoring a revision creates a new audited revision. Existing history is retained.</p>
-      <button className="standalone-action" disabled={busy} onClick={() => void run(async () => setHistory(await api.configurationHistory()))}>Load revision history</button>
-      <button className="standalone-action" disabled={busy || role === "viewer" || !Object.keys(catalog.overrides).length} onClick={() => void run(async () => acceptProposal(await api.configurationRollbackPreview(0, catalog.revision)))}>Preview deployment defaults</button>
-      {history?.length === 0 ? <p>No operator revisions yet.</p> : null}
+    <details className="configuration-transfer"><summary>Revisiegeschiedenis en terugdraaien</summary>
+      <p>Een revisie herstellen maakt een nieuwe, geauditeerde revisie aan. De bestaande geschiedenis blijft bewaard.</p>
+      <button className="standalone-action" disabled={busy} onClick={() => void run(async () => setHistory(await api.configurationHistory()))}>Revisiegeschiedenis laden</button>
+      <button className="standalone-action" disabled={busy || role === "viewer" || !Object.keys(catalog.overrides).length} onClick={() => void run(async () => acceptProposal(await api.configurationRollbackPreview(0, catalog.revision)))}>Voorvertoning van deployment-standaardwaarden</button>
+      {history?.length === 0 ? <p>Nog geen operatorrevisies.</p> : null}
       {history?.map((revision) => <article className="configuration-history" key={revision.revision}>
-        <strong>Revision {revision.revision}</strong><span>{revision.actor} · {new Date(revision.created_at).toLocaleString()}</span>
+        <strong>Revisie {revision.revision}</strong><span>{revision.actor} · {formatDateTime(revision.created_at)}</span>
         <code>{revision.correlation_id}</code>
         <button className="standalone-action" disabled={busy || role === "viewer" || revision.revision === catalog.revision}
-          onClick={() => void run(async () => acceptProposal(await api.configurationRollbackPreview(revision.revision, catalog.revision)))}>Preview revision {revision.revision}</button>
+          onClick={() => void run(async () => acceptProposal(await api.configurationRollbackPreview(revision.revision, catalog.revision)))}>Voorvertoning van revisie {revision.revision}</button>
       </article>)}
     </details>
-    <details className="configuration-transfer"><summary>Export and import safe overrides</summary>
-      <p>Exports contain portable serving overrides and secret slot names. Credentials and connection strings are excluded. Import replaces the override set after review.</p>
-      <button className="standalone-action" disabled={busy} onClick={() => void run(async () => setExported(JSON.stringify(await api.configurationExport(), null, 2)))}>Prepare configuration export</button>
-      {exported ? <label>Configuration export<textarea readOnly value={exported} rows={9} /></label> : null}
-      <label htmlFor="configuration-import">Configuration import</label>
-      <textarea id="configuration-import" rows={7} value={imported} disabled={busy || role === "viewer"} placeholder="Paste a ModelForge configuration export"
+    <details className="configuration-transfer"><summary>Veilige overschrijvingen exporteren en importeren</summary>
+      <p>Exports bevatten overdraagbare serving-overschrijvingen en namen van geheimslots. Toegangssleutels en verbindingsstrings zijn uitgesloten. Een import vervangt de set overschrijvingen na nazicht.</p>
+      <button className="standalone-action" disabled={busy} onClick={() => void run(async () => setExported(JSON.stringify(await api.configurationExport(), null, 2)))}>Configuratie-export voorbereiden</button>
+      {exported ? <label>Configuratie-export<textarea readOnly value={exported} rows={9} /></label> : null}
+      <label htmlFor="configuration-import">Configuratie-import</label>
+      <textarea id="configuration-import" rows={7} value={imported} disabled={busy || role === "viewer"} placeholder="Plak een ModelForge-configuratie-export"
         onChange={(event) => { invalidate(); setImported(event.target.value); }} />
       <button className="standalone-action" disabled={busy || role === "viewer" || !imported.trim()} onClick={() => void run(async () => {
         let document: unknown;
-        try { document = JSON.parse(imported); } catch { throw new Error("The configuration import must be valid JSON"); }
+        try { document = JSON.parse(imported); } catch { throw new Error("De configuratie-import moet geldige JSON zijn"); }
         acceptProposal(await api.configurationImportPreview(document, catalog.revision));
-      })}>Preview import</button>
+      })}>Voorvertoning van import</button>
     </details>
   </section>;
 }

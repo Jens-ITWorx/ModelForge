@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../lib/api";
@@ -86,6 +86,32 @@ describe("project-first model library", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Page two unavailable");
     expect(screen.queryByRole("heading", { name: "model-0" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer cleanup using an outdated registry snapshot", async () => {
+    mockLibrary();
+    const localModel = model("local", "Local model");
+    vi.mocked(api.models).mockResolvedValue(modelPage([localModel], 1, 1));
+    vi.mocked(api.installationRationale).mockResolvedValue([{
+      model_id: "local", display_name: "Local model", upstream_source: "fixture/local",
+      installed: true, installed_bytes: 4096, dependencies: [], can_delete: true, deletion_blockers: [],
+    }]);
+    render(<ModelsRegistry />);
+
+    expect(await screen.findByText(/Verwijderen/)).toBeEnabled();
+    vi.mocked(api.models).mockRejectedValueOnce(new Error("Catalog temporarily unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Modellen vernieuwen" }));
+    expect(screen.queryByText(/Verwijderen/)).not.toBeInTheDocument();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Laatst bekende gegevens");
+    expect(screen.getByRole("heading", { name: "Local model" })).toBeInTheDocument();
+    expect(screen.queryByText("Opruimbaar")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Verwijderen/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Opnieuw proberen" }));
+    expect(await screen.findByText(/Verwijderen/)).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("uses saved views for user decisions instead of raw lifecycle enums", async () => {

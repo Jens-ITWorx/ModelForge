@@ -22,14 +22,22 @@ class ServingReconciliationService:
         self.settings = settings
         self.engine = engine
         self._stop = asyncio.Event()
+        # Built once: the manifests cannot change while the process runs, and a fresh Redis
+        # client per pass opened a new connection pool every few seconds.
+        self._manifests: ManifestRegistry | None = None
+        self._payloads: RedisPayloadStore | None = None
 
     def _reconcile_once(self) -> None:
+        if self._manifests is None:
+            self._manifests = ManifestRegistry(self.settings.config_root)
+        if self._payloads is None:
+            self._payloads = RedisPayloadStore(self.settings.redis_url)
         with Session(self.engine) as session:
             ServingService(
                 session,
                 self.settings,
-                ManifestRegistry(self.settings.config_root),
-                RedisPayloadStore(self.settings.redis_url),
+                self._manifests,
+                self._payloads,
                 actor_type="system",
                 actor_id="serving-reconciler",
             ).reconcile()

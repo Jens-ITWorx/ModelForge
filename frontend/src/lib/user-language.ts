@@ -6,6 +6,14 @@ const CAPABILITIES: Record<string, { label: string; purpose: string }> = {
   "document.ocr@1": { label: "Documenten lezen", purpose: "Leest tekst uit afbeeldingen en gescande documenten." },
   "vision.embedding@1": { label: "Afbeeldingen begrijpen en zoeken", purpose: "Maakt afbeeldingen vergelijkbaar voor visueel zoeken en herkenning." },
   "speech.transcription@1": { label: "Spraak naar tekst", purpose: "Zet gesproken audio om in tekst." },
+  "assistant.general@1": { label: "Assistent", purpose: "Beantwoordt vragen en voert gesprekken in gewone taal." },
+  "assistant.fast@1": { label: "Assistent snel", purpose: "Geeft korte antwoorden en functieaanroepen snel op een kleiner taalmodel." },
+  "assistant.general@2": { label: "Assistent algemeen", purpose: "Beantwoordt vragen, schrijft en vat samen, ook met functieaanroepen." },
+  "assistant.creative@1": { label: "Assistent creatief", purpose: "Schrijft creatieve teksten voor één aangewezen project, zonder functieaanroepen." },
+  "assistant.code@1": { label: "Assistent code", purpose: "Helpt bij code en scripts, ook met functieaanroepen." },
+  "assistant.ops@1": { label: "Beheerassistent", purpose: "Helpt bij beheer- en operationele vragen." },
+  "creative.resource@1": { label: "Creatief werk op GPU", purpose: "Reserveert GPU-capaciteit voor beeld- en mediageneratie." },
+  "creative.cpu.resource@1": { label: "Creatief werk op CPU", purpose: "Reserveert CPU-capaciteit voor beeld- en mediageneratie." },
 };
 
 const STATE_LABELS: Record<string, string> = {
@@ -19,10 +27,12 @@ const STATE_LABELS: Record<string, string> = {
   unknown: "Onbekend", unverified: "Nog niet gecontroleerd", remote: "Nog niet lokaal opgeslagen",
   local: "Lokaal opgeslagen", production: "Productie", lab: "Testomgeving", evaluation: "Evaluatie",
   shadow: "Meedraaiende test", stale: "Mogelijk verouderd",
+  pending: "In afwachting", blocked: "Geblokkeerd", incomplete: "Niet volledig ingesteld", inactive: "Inactief",
+  not_deployed: "Niet in gebruik", deployed: "In gebruik", running: "Actief", idle: "Inactief", busy: "Bezig",
 };
 
 const PROJECT_HEALTH: Record<ProjectHealth, string> = {
-  healthy: "Alles werkt", attention: "Actie aanbevolen", blocked: "Geblokkeerd",
+  healthy: "In orde", attention: "Aandacht nodig", blocked: "Geblokkeerd",
   incomplete: "Niet volledig ingesteld", unavailable: "Tijdelijk niet beschikbaar",
 };
 
@@ -43,6 +53,17 @@ const BLOCKERS: Array<[RegExp, string, string]> = [
   [/planning binding requires its separate experiment workflow/i, "Deze koppeling is alleen voor testen en is nog niet de actieve versie.", "Testworkflow openen"],
   [/Stable deployment model provenance is incomplete/i, "ModelForge kan niet volledig aantonen welk exact model actief is. Controleer de modelgegevens.", "Modelgegevens controleren"],
 ];
+
+/** Turns a thrown cause into one Dutch sentence an operator can act on. */
+export function userErrorMessage(cause: unknown, fallback: string): string {
+  if (!(cause instanceof Error)) return fallback;
+  const status = (cause as { status?: unknown }).status;
+  if (cause instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(cause.message)) return "De ModelForge-API is niet bereikbaar. Controleer of de server draait.";
+  if (status === 401) return "Je sessie is niet meer geldig. Meld opnieuw aan.";
+  if (status === 403) return "Je rol heeft geen toegang tot deze gegevens.";
+  if (typeof status === "number" && status >= 500) return `De server kon de gegevens niet leveren (fout ${status}).`;
+  return cause.message || fallback;
+}
 
 export function capabilityLabel(value: string): string {
   return CAPABILITIES[value]?.label ?? value.replace(/@\d+$/, "").replaceAll(".", " ");

@@ -287,9 +287,14 @@ class RuntimeService:
         }:
             raise RegistryError("unsupported runtime adapter")
         rows = self.repo.set_artifacts(artifact_set.id)
-        weight = next(
-            (artifact for _, artifact in rows if artifact.artifact_type == "weights"), None
-        )
+        weights = [artifact for _, artifact in rows if artifact.artifact_type == "weights"]
+        if environment.adapter == "ollama":
+            # An Ollama set may carry projector/draft GGUF layers beside its primary weight; the
+            # profile identity is the primary weight (`model.gguf`), whatever the member order.
+            weights = [artifact for artifact in weights if artifact.filename == "model.gguf"]
+            if len(weights) > 1:
+                raise RegistryConflict("Ollama profile requires exactly one primary GGUF weight")
+        weight = weights[0] if weights else None
         if not weight:
             raise RegistryConflict("runtime profile requires a weight artifact")
         if environment.adapter == "ollama":
@@ -306,7 +311,12 @@ class RuntimeService:
             think = parameters.get("ollama_think", "low")
             if not (type(think) is bool or (type(think) is str and think in {"low", "medium", "high"})):
                 raise RegistryConflict("Ollama thinking mode must be a boolean or low, medium, high")
-            if parameters["ollama_model"] != "modelforge-" + parameters["ollama_manifest_digest"] + ":approved":
+            if not re.fullmatch(
+                "modelforge-" + parameters["ollama_manifest_digest"] + r"(-[a-z][a-z0-9]{0,23})?:approved",
+                str(parameters["ollama_model"]),
+            ):
+                # The digest-derived alias, optionally with a label so that two capabilities on the
+                # same model each own their own Ollama residency (one owner per alias).
                 raise RegistryConflict("Ollama requires the digest-derived immutable model alias")
             if "ollama-manifest.json" not in artifact_set.selected_paths:
                 raise RegistryConflict("Ollama profile requires the verified model manifest artifact")
@@ -320,7 +330,8 @@ class RuntimeService:
                 "process": "required",
                 "runtime": "required",
                 "model": "functional_text_required",
-                "capability": "assistant.ops@1",
+                # Any chat capability on the shared Ollama; the probe expects assistant text.
+                "output_type": "assistant_text",
             },
             "reranking": {
                 "process": "required",

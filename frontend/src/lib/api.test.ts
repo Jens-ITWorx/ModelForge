@@ -269,12 +269,12 @@ describe("password sign-in", () => {
 
   it("does not reflect error bodies that might contain submitted secrets", async () => {
     respondWith(401, { detail: "synthetic-password" });
-    await expect(api.loginWithPassword("synthetic-password")).rejects.toThrow("Incorrect password.");
+    await expect(api.loginWithPassword("synthetic-password")).rejects.toThrow("Onjuist wachtwoord.");
   });
 
   it.each([-1, 1_000_000])("rejects invalid session lifetime %s", async (milliseconds) => {
     respondWith(200, { access_token: "mfpw_test", expires_at: new Date(Date.now() + milliseconds).toISOString(), expires_in: milliseconds, token_type: "bearer" });
-    await expect(api.loginWithPassword("synthetic-password")).rejects.toThrow("Invalid operator session response");
+    await expect(api.loginWithPassword("synthetic-password")).rejects.toThrow("Ongeldig antwoord voor de operatorsessie");
   });
 
   it("uses the bounded duration despite a skewed browser clock", async () => {
@@ -373,7 +373,7 @@ describe("empty responses", () => {
 
     expect(error).toBeInstanceOf(ApiError);
     expect(error.code).toBe("EMPTY_RESPONSE");
-    expect(error.message).toBe("200 response body is empty");
+    expect(error.message).toBe("200-antwoord heeft een lege inhoud");
   });
 });
 

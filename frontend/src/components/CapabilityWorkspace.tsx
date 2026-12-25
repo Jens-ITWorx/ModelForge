@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { GpuCapacityEvidence, useGpuEvidenceTime } from "./GpuCapacityEvidence";
+import { formatGpuBytes, gpuEvidence } from "../lib/gpu-evidence";
 import { CapabilityDetails } from "./CapabilityDetails";
 import { PromotionGate } from "./PromotionGate";
 import type { OperatorIdentity } from "../lib/api";
@@ -9,6 +11,7 @@ import { api, ApiError, operatorCredentialReference, operatorSessionVersion } fr
 import { SafetyDialog } from "./SafetyDialog";
 import { TabList, TabPanel } from "./TabList";
 import type { TabDescriptor } from "./TabList";
+import { formatDecimal, formatDateTime } from "../lib/format";
 import type {
   CapabilityDeployment, CapabilityContractRecord, CapabilityEstate, DeploymentCandidate, GatewayInvokeResponse,
   GatewayRequest, OCRInvokeResponse, PlacementPlan, ProductionApproval, RuntimeProfile, SchedulerBudget, SchedulerPolicy, ServiceClient,
@@ -31,9 +34,9 @@ type CapabilityReadState =
   | { kind: "stale"; failure: CapabilityReadFailure; lastUpdatedAt: number };
 
 const capabilityViews: TabDescriptor<View>[] = [
-  { key: "overview", label: "overview" }, { key: "scheduler", label: "scheduler" },
-  { key: "requests", label: "requests" }, { key: "clients", label: "clients" },
-  { key: "promotion", label: "promotion" }, { key: "playground", label: "playground" },
+  { key: "overview", label: "overzicht" }, { key: "scheduler", label: "planner" },
+  { key: "requests", label: "aanvragen" }, { key: "clients", label: "clients" },
+  { key: "promotion", label: "promotie" }, { key: "playground", label: "testomgeving" },
 ];
 
 export function CapabilityWorkspace({ onError, role = "viewer", targetDeploymentId }: { onError: (message: string | null) => void; role?: OperatorIdentity["role"]; targetDeploymentId?: string | null }) {
@@ -130,21 +133,21 @@ export function CapabilityWorkspace({ onError, role = "viewer", targetDeployment
     catch (cause: unknown) { onError(errorMessage(cause)); }
     finally { setRefreshing(false); }
   };
-  if (loading || publicRead.kind === "loading") return <div className="state-card"><span className="state-spinner" />Loading capability serving state…</div>;
+  if (loading || publicRead.kind === "loading") return <div className="state-card"><span className="state-spinner" />Capability-status laden…</div>;
   if (publicRead.kind === "unavailable") return <CapabilityReadNotice failure={publicRead.failure} onRetry={refresh} refreshing={refreshing} />;
   return <div className="capability-stack">
     {publicRead.kind === "stale" ? <CapabilityReadNotice failure={publicRead.failure} lastUpdatedAt={publicRead.lastUpdatedAt} onRetry={refresh} refreshing={refreshing} /> : null}
     <section className="capability-hero panel">
-      <div><span className="eyebrow">MULTI-CAPABILITY ESTATE</span><h2>{contracts.length} declared contracts</h2><p>Capability-first routing across RAG, document, vision and audio · no client-visible model names</p></div>
-      <div className="capability-health"><strong>{deployments.length} deployment records</strong><span>Inspect health per exact binding below.</span></div>
+      <div><span className="eyebrow">Multi-capability-landschap</span><h2>{contracts.length} gedeclareerde contracten</h2><p>Routering per capability voor RAG, documenten, beeld en audio · geen modelnamen zichtbaar voor clients</p></div>
+      <div className="capability-health"><strong>{deployments.length} deploymentrecords</strong><span>Bekijk hieronder de gezondheid per exacte koppeling.</span></div>
     </section>
     <div className="capability-toolbar">
-      <TabList idPrefix="capability" label="Capability operations" className="capability-tabs" tabs={capabilityViews} active={view} onSelect={setView} />
-      <button className="icon-action" aria-label="Refresh capability state" onClick={refresh}><RefreshCw size={15} /></button>
+      <TabList idPrefix="capability" label="Capability-beheer" className="capability-tabs" tabs={capabilityViews} active={view} onSelect={setView} />
+      <button className="icon-action" aria-label="Capability-status vernieuwen" onClick={refresh}><RefreshCw size={15} /></button>
     </div>
     <TabPanel idPrefix="capability" active={view} className="capability-tabpanel">
       {view === "overview" ? <CapabilityDetails contracts={contracts} deployments={deployments} estate={estate} targetDeploymentId={targetDeploymentId} /> : null}
-      {view === "scheduler" ? <><SchedulerView budgets={budgets} deployments={deployments} plans={plans} policy={policy} token={adminToken} unlocked={adminUnlocked} onChanged={refresh} onError={onError} /><AdminBoundary unlocked={adminUnlocked}><></></AdminBoundary></> : null}
+      {view === "scheduler" ? <><SchedulerView key={generation} refreshFailed={publicRead.kind !== "fresh"} budgets={budgets} deployments={deployments} plans={plans} policy={policy} token={adminToken} unlocked={adminUnlocked} onChanged={refresh} onError={onError} /><AdminBoundary unlocked={adminUnlocked}><></></AdminBoundary></> : null}
       {view === "requests" ? <AdminBoundary unlocked={adminUnlocked}><RequestHistory requests={requests} /></AdminBoundary> : null}
       {view === "clients" ? <AdminBoundary unlocked={adminUnlocked}><Clients clients={clients} token={adminToken} onChanged={() => loadAdmin(adminToken)} onError={onError} /></AdminBoundary> : null}
       {view === "promotion" ? <AdminBoundary unlocked={adminUnlocked}><PromotionGate key={generation} deployments={deployments} candidates={candidates} profiles={profiles} approvals={approvals} token={adminToken} onChanged={refresh} /></AdminBoundary> : null}
@@ -160,35 +163,89 @@ function CapabilityReadNotice({ failure, lastUpdatedAt, onRetry, refreshing }: {
   refreshing: boolean;
 }) {
   const hasSnapshot = lastUpdatedAt !== undefined;
-  const stateLabel = failure.kind === "offline" ? "OFFLINE" : hasSnapshot ? "STALE" : failure.kind.toUpperCase();
+  const stateLabel = failure.kind === "offline" ? "OFFLINE" : hasSnapshot ? "Verouderd" : failure.kind === "unknown" ? "Onbekend" : "Fout";
   const stateClass = failure.kind === "offline" ? "offline" : hasSnapshot ? "stale" : failure.kind === "unknown" ? "unknown" : "error";
   return <section className={hasSnapshot ? "panel capability-read-notice" : "error-banner capability-read-notice"} role={hasSnapshot ? "status" : "alert"} aria-labelledby="capability-read-notice-title">
-    <div><span className={`status-chip ${stateClass}`}>{stateLabel}</span><h2 id="capability-read-notice-title">{hasSnapshot ? "Capability data may be out of date" : "Capability serving state is unavailable"}</h2></div>
+    <div><span className={`status-chip ${stateClass}`}>{stateLabel}</span><h2 id="capability-read-notice-title">{hasSnapshot ? "Capability-gegevens zijn mogelijk verouderd" : "De capability-status is niet beschikbaar"}</h2></div>
     {hasSnapshot
-      ? <p>The last successful snapshot was read {formatTime(new Date(lastUpdatedAt).toISOString())}. Counts below show that snapshot; the latest read failed.</p>
-      : <p>No authoritative snapshot was loaded, so contract and deployment totals are unknown. A failed read does not mean the estate is empty.</p>}
+      ? <p>De laatste geslaagde momentopname werd gelezen op {formatTime(new Date(lastUpdatedAt).toISOString())}. De aantallen hieronder tonen die momentopname; de laatste leesactie is mislukt.</p>
+      : <p>Er is geen betrouwbare momentopname geladen, dus de totalen voor contracten en deployments zijn onbekend. Een mislukte leesactie betekent niet dat het landschap leeg is.</p>}
     <div className="evidence-list">
-      <Evidence label="Read failure" value={failure.message} />
-      <Evidence label="Failure code" value={failure.code} />
-      <Evidence label="Correlation ID" value={failure.correlationId ?? "Not provided"} />
-      <Evidence label="Retryable" value={failure.retryable ? "Yes" : "No"} />
+      <Evidence label="Leesfout" value={failure.message} />
+      <Evidence label="Foutcode" value={failure.code} />
+      <Evidence label="Correlatie-ID" value={failure.correlationId ?? "Niet opgegeven"} />
+      <Evidence label="Opnieuw te proberen" value={failure.retryable ? "Ja" : "Nee"} />
     </div>
-    <p><strong>Next action:</strong> {failure.nextAction}</p>
-    <button type="button" onClick={() => void onRetry()} disabled={refreshing}>{refreshing ? "Retrying capability state…" : "Retry capability state"}</button>
+    <p><strong>Volgende stap:</strong> {failure.nextAction}</p>
+    <button type="button" onClick={() => void onRetry()} disabled={refreshing}>{refreshing ? "Opnieuw proberen…" : "Opnieuw proberen"}</button>
   </section>;
 }
 
-function SchedulerView({ budgets, deployments, plans, policy, token, unlocked, onChanged, onError }: { budgets: SchedulerBudget[]; deployments: CapabilityDeployment[]; plans: PlacementPlan[]; policy: SchedulerPolicy | null; token: string; unlocked: boolean; onChanged: () => Promise<void>; onError: (message: string | null) => void }) {
+const placementVerdicts: Record<PlacementPlan["verdict"], string> = {
+  ADMIT: "Zou toelaten",
+  ADMIT_AFTER_EVICTION: "Zou toelaten na ontladen",
+  QUEUE: "Zou wachten",
+  REJECT_CAPACITY: "Zou weigeren wegens capaciteit",
+  REJECT_HEALTH: "Zou weigeren wegens telemetrie",
+  REJECT_POLICY: "Zou weigeren volgens beleid",
+};
+
+const placementReasons: Record<string, string> = {
+  RESIDENCY_CONFLICT: "Een actieve workload houdt GPU-geheugen bezet.",
+  VRAM_RELEASE_SETTLING: "De planner wacht op telemetrie die vrijgekomen geheugen bevestigt.",
+  INSUFFICIENT_SCHEDULABLE_VRAM: "De planner heeft onvoldoende VRAM voor deze plaatsing.",
+  SCHEDULER_STATE_STALE: "De actuele telemetrie bevestigt de GPU-capaciteit niet.",
+  EXTERNAL_GPU_PRESSURE: "Onbeheerd GPU-gebruik beperkt de beschikbare capaciteit.",
+  EXCLUSIVE_EXTERNAL_RESERVATION: "Een exclusieve externe reservering verhindert deze plaatsing.",
+  MANAGED_IDLE_EVICTION_REQUIRED: "Inactieve ModelForge-workloads zouden moeten worden ontladen.",
+};
+
+function DryRunReceipt({ plan, budgets }: { plan: PlacementPlan; budgets: SchedulerBudget[] }) {
+  const match = budgets.find((budget) => budget.compute_node_id === plan.node_id && budget.accelerator_id === plan.accelerator_id);
+  const staleEvidence = plan.verdict === "REJECT_HEALTH" || plan.reason_codes.includes("SCHEDULER_STATE_STALE");
+  const amount = (bytes: number) => formatGpuBytes(bytes, "niet beschikbaar");
+  return <div className="gpu-dry-run" role="status" aria-label="Plaatsingsproef">
+    <strong>{placementVerdicts[plan.verdict] ?? plan.verdict}</strong>
+    <p>Er is geen GPU-geheugen toegewezen. Resultaat voor de plannertoestand op <time dateTime={plan.created_at}>{formatTime(plan.created_at)}</time>.</p>
+    <p>{match ? <>{match.node_name} · <code>{match.accelerator_uuid}</code></> : <>Doel <code>{plan.node_id} / {plan.accelerator_id}</code> · geen passend actueel plannerbudget</>}</p>
+    <dl><div><dt>Vereist</dt><dd>{amount(plan.required_vram_bytes)}</dd></div>{!staleEvidence && <><div><dt>Vooraf</dt><dd>{amount(plan.headroom_before_bytes)}</dd></div><div><dt>Na afloop, schatting</dt><dd>{amount(plan.headroom_after_bytes)}</dd></div></>}</dl>
+    <ul>{plan.reason_codes.map((code) => <li key={code}>{placementReasons[code] ? `${placementReasons[code]} ` : ""}<code>{code}</code></li>)}</ul>
+    {plan.evictions.length > 0 && <p>Zou ontladen: {plan.evictions.map((entry) => entry.capability).join(", ")}.</p>}
+  </div>;
+}
+
+function SchedulerView({ budgets, deployments, plans, policy, token, unlocked, onChanged, onError, refreshFailed }: { refreshFailed: boolean; budgets: SchedulerBudget[]; deployments: CapabilityDeployment[]; plans: PlacementPlan[]; policy: SchedulerPolicy | null; token: string; unlocked: boolean; onChanged: () => Promise<void>; onError: (message: string | null) => void }) {
+  const now = useGpuEvidenceTime();
   const [latest, setLatest] = useState<Record<string, PlacementPlan>>({});
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const previewGeneration = useRef(0);
   const [pendingUnload, setPendingUnload] = useState<CapabilityDeployment | null>(null);
   const [unloadAcknowledged, setUnloadAcknowledged] = useState(false);
   const [unloadPending, setUnloadPending] = useState(false);
   const [unloadError, setUnloadError] = useState<string | null>(null);
   const [unloadOutcome, setUnloadOutcome] = useState<string | null>(null);
-  if (!budgets.length) return <div className="state-card">No accelerator telemetry is available for scheduling.</div>;
+  useEffect(() => () => { previewGeneration.current += 1; }, []);
+  if (!budgets.length) return <div className="state-card">Er is geen versnellertelemetrie beschikbaar voor planning.</div>;
   const simulate = async (deploymentId: string) => {
-    try { const plan = await api.dryRunPlacement(deploymentId, "interactive", token); setLatest((current) => ({ ...current, [deploymentId]: plan })); }
-    catch (cause: unknown) { onError(errorMessage(cause)); }
+    if (!unlocked || previewing) return;
+    const request = ++previewGeneration.current;
+    const session = operatorSessionVersion();
+    const isCurrent = () => previewGeneration.current === request && session === operatorSessionVersion();
+    setPreviewing(deploymentId);
+    setLatest((current) => { const next = { ...current }; delete next[deploymentId]; return next; });
+    try {
+      const plan = await api.dryRunPlacement(deploymentId, "interactive", token);
+      if (!isCurrent()) return;
+      if (!plan?.dry_run || plan.deployment_id !== deploymentId) {
+        onError("De planner gaf geen proefresultaat voor deze uitrol terug.");
+        return;
+      }
+      setLatest((current) => ({ ...current, [deploymentId]: plan }));
+    } catch (cause: unknown) {
+      if (isCurrent()) onError(errorMessage(cause));
+    } finally {
+      if (isCurrent()) setPreviewing(null);
+    }
   };
   const previewUnload = (deployment: CapabilityDeployment) => {
     setUnloadAcknowledged(false); setUnloadError(null); setUnloadOutcome(null); setPendingUnload(deployment);
@@ -200,7 +257,7 @@ function SchedulerView({ budgets, deployments, plans, policy, token, unlocked, o
     try {
       await api.unloadDeployment(deployment.id, token);
       setPendingUnload(null); setUnloadAcknowledged(false);
-      setUnloadOutcome(`Residency for ${deployment.capability}@${deployment.contract_version} was unloaded.`);
+      setUnloadOutcome(`Residentie voor ${deployment.capability}@${deployment.contract_version} is ontladen.`);
       await onChanged();
     } catch (cause: unknown) { setUnloadError(errorMessage(cause)); }
     finally { setUnloadPending(false); }
@@ -214,43 +271,44 @@ function SchedulerView({ budgets, deployments, plans, policy, token, unlocked, o
     catch (cause: unknown) { onError(errorMessage(cause)); }
   };
   return <div className="capability-stack"><section className="scheduler-grid">{budgets.map((budget) => {
-    const segments = [
-      ["External / unmanaged", budget.external_vram_bytes], ["Safety reserve", budget.safety_reserve_bytes],
-      ["ModelForge resident", budget.resident_vram_bytes], ["Active leases", budget.leased_vram_bytes],
-      ["Schedulable free", budget.schedulable_free_vram_bytes],
-    ] as const;
-    return <article className="panel scheduler-card" key={budget.accelerator_id}><div className="panel-header"><div><span className="eyebrow">GPU SCHEDULING COCKPIT · {budget.node_name}</span><h2>{budget.accelerator_name}</h2></div><span className={`status-chip ${budget.pressure_state === "NORMAL" ? "active" : "degraded"}`}>{budget.pressure_state}</span></div><div className="budget-total"><strong>{formatBytes(budget.total_vram_bytes)}</strong><span>Total VRAM · attribution {budget.attribution_confidence}</span></div><div className="budget-bar" aria-label="GPU capacity distribution">{segments.map(([label, bytes], index) => <span key={label} className={`budget-segment segment-${index}`} style={{ width: `${Math.min(100, (bytes / budget.total_vram_bytes) * 100)}%` }} title={`${label}: ${formatBytes(bytes)}`} />)}</div><div className="budget-legend">{segments.map(([label, bytes]) => <Evidence key={label} label={label} value={formatBytes(bytes)} />)}</div><small>Observed {formatBytes(budget.observed_used_vram_bytes)} · invariant delta {formatBytes(budget.invariant_delta_bytes)} · policy {budget.policy_revision} · telemetry {formatTime(budget.observed_at)}. External usage is observation-only and has no controls.</small></article>;
-  })}</section>{unlocked ? <><article className="panel evidence-list"><div className="panel-header"><div><span className="eyebrow">RESIDENCY MAP · WHAT CAN RUN NOW?</span><h2>Managed capability placements</h2></div><button onClick={pauseLab}>{Boolean(policy?.configuration.lab_paused) ? "Resume LAB" : "Pause LAB"}</button></div>{deployments.map((item) => { const plan = latest[item.id]; return <div className="client-row" key={item.id}><div><strong>{item.capability}@{item.contract_version} · {item.residency.state.toUpperCase()}</strong><span>{item.production ? "production" : "lab"} · {formatBytes(item.residency.measured_resident_vram_bytes)} · {item.residency.active_requests} active · cold load {formatMs(item.resource_envelope.cold_load_time_ms)}</span>{plan ? <span>{plan.verdict} · {plan.reason_codes.join(", ")} · after {formatBytes(plan.headroom_after_bytes)}{plan.evictions.length ? ` · evict ${plan.evictions.map((entry) => entry.capability).join(", ")}` : ""}</span> : null}</div><div className="promotion-actions"><button onClick={() => simulate(item.id)}>Dry run</button><select aria-label={`Residency policy for ${item.capability}`} value={item.residency_policy} onChange={(event) => changePolicy(item, event.target.value)}><option value="always_warm">ALWAYS_WARM</option><option value="keep_warm">KEEP_WARM</option><option value="load_on_demand">LOAD_ON_DEMAND</option><option value="lab_only">LAB_ONLY</option></select><button className="danger" disabled={item.residency.active_requests > 0 || item.residency.state === "cold"} onClick={() => previewUnload(item)}>Unload idle</button></div></div>; })}</article><article className="panel evidence-list"><div className="panel-header"><div><span className="eyebrow">PLACEMENT HISTORY</span><h2>Recent bounded decisions</h2></div><CircleGauge size={19}/></div>{plans.slice(0, 20).map((plan) => <Evidence key={plan.id ?? plan.decision_fingerprint} label={`${plan.capability} · ${plan.verdict}`} value={`${plan.reason_codes.join(", ")} · ${formatBytes(plan.headroom_before_bytes)} → ${formatBytes(plan.headroom_after_bytes)} · ${formatTime(plan.created_at)}`}/>)}</article></> : null}
+    const current = gpuEvidence(budget, now, undefined, refreshFailed).plannerFree !== null;
+    return <article className="panel scheduler-card" key={`${budget.compute_node_id}:${budget.accelerator_id}`}>
+      <div className="panel-header"><div><span className="eyebrow">GPU-planningscockpit · {budget.node_name}</span><h2>{budget.accelerator_name}</h2></div>
+        <span className={`status-chip ${current && budget.pressure_state === "NORMAL" ? "active" : "degraded"}`}>{current ? budget.pressure_state : "Planning niet bevestigd"}</span>
+      </div>
+      <GpuCapacityEvidence budget={budget} now={now} language="nl" refreshFailed={refreshFailed} />
+    </article>;
+  })}</section>{unlocked ? <><article className="panel evidence-list"><div className="panel-header"><div><span className="eyebrow">Residentiekaart · wat kan nu draaien?</span><h2>Beheerde capability-plaatsingen</h2></div><button onClick={pauseLab}>{Boolean(policy?.configuration.lab_paused) ? "LAB hervatten" : "LAB pauzeren"}</button></div>{deployments.map((item) => { const plan = latest[item.id]; return <div className="client-row" key={item.id}><div><strong>{item.capability}@{item.contract_version} · {item.residency.state.toUpperCase()}</strong><span>{item.production ? "productie" : "lab"} · {formatBytes(item.residency.measured_resident_vram_bytes)} · {item.residency.active_requests} actief · koude lading {formatMs(item.resource_envelope.cold_load_time_ms)}</span>{plan ? <DryRunReceipt plan={plan} budgets={budgets} /> : null}</div><div className="promotion-actions"><button disabled={previewing !== null} onClick={() => void simulate(item.id)}>{previewing === item.id ? "Proefrun loopt…" : "Proefrun"}</button><select aria-label={`Residentiebeleid voor ${item.capability}`} value={item.residency_policy} onChange={(event) => changePolicy(item, event.target.value)}><option value="always_warm">ALWAYS_WARM</option><option value="keep_warm">KEEP_WARM</option><option value="load_on_demand">LOAD_ON_DEMAND</option><option value="lab_only">LAB_ONLY</option></select><button className="danger" disabled={item.residency.active_requests > 0 || item.residency.state === "cold"} onClick={() => previewUnload(item)}>Inactieve ontladen</button></div></div>; })}</article><article className="panel evidence-list"><div className="panel-header"><div><span className="eyebrow">Plaatsingsgeschiedenis</span><h2>Recente begrensde beslissingen</h2></div><CircleGauge size={19}/></div>{plans.slice(0, 20).map((plan) => <Evidence key={plan.id ?? plan.decision_fingerprint} label={`${plan.capability} · ${plan.verdict}`} value={`${plan.reason_codes.join(", ")} · ${formatBytes(plan.headroom_before_bytes)} → ${formatBytes(plan.headroom_after_bytes)} · ${formatTime(plan.created_at)}`}/>)}</article></> : null}
     {unloadOutcome ? <p className="field-success" role="status">{unloadOutcome}</p> : null}
     {pendingUnload ? <SafetyDialog
       idPrefix="residency-unload"
-      eyebrow="DESTRUCTIVE ACTION PREVIEW"
-      title="Unload idle residency?"
+      eyebrow="Voorvertoning van ingrijpende actie"
+      title="Inactieve residentie ontladen?"
       subject={`${pendingUnload.capability}@${pendingUnload.contract_version}`}
-      description="ModelForge will evict this deployment from accelerator memory. Serving is not withdrawn: the next request reloads the model and pays the cold-load cost. Residency is unloaded only while no request is active."
+      description="ModelForge verwijdert deze deployment uit het geheugen van de versneller. De dienstverlening wordt niet ingetrokken: de volgende aanvraag laadt het model opnieuw en draagt de kost van de koude lading. De residentie wordt alleen ontladen zolang er geen aanvraag actief is."
       facts={[
-        { label: "Channel", value: pendingUnload.production ? "production" : "lab" },
-        { label: "Residency state", value: pendingUnload.residency.state },
-        { label: "Active requests", value: String(pendingUnload.residency.active_requests) },
-        { label: "Resident VRAM released", value: formatBytes(pendingUnload.residency.measured_resident_vram_bytes) },
-        { label: "Next cold load", value: formatMs(pendingUnload.resource_envelope.cold_load_time_ms) },
+        { label: "Kanaal", value: pendingUnload.production ? "productie" : "lab" },
+        { label: "Residentiestatus", value: pendingUnload.residency.state },
+        { label: "Actieve aanvragen", value: String(pendingUnload.residency.active_requests) },
+        { label: "Vrijgegeven resident VRAM", value: formatBytes(pendingUnload.residency.measured_resident_vram_bytes) },
+        { label: "Volgende koude lading", value: formatMs(pendingUnload.resource_envelope.cold_load_time_ms) },
       ]}
-      acknowledgement="I understand the next request for this capability will pay the cold-load cost."
-      confirmLabel="Unload residency"
+      acknowledgement="Ik begrijp dat de volgende aanvraag voor deze capability de kost van de koude lading draagt."
+      confirmLabel="Residentie ontladen"
       acknowledged={unloadAcknowledged}
       onAcknowledgedChange={setUnloadAcknowledged}
       pending={unloadPending}
-      errorTitle="Unload blocked"
+      errorTitle="Ontladen geblokkeerd"
       error={unloadError}
-      closeLabel="Close residency unload preview"
+      closeLabel="Voorvertoning van residentie-ontlading sluiten"
       onCancel={() => setPendingUnload(null)}
       onConfirm={() => void confirmUnload(pendingUnload)}
     /> : null}</div>;
 }
 
 function RequestHistory({ requests }: { requests: GatewayRequest[] }) {
-  if (!requests.length) return <div className="state-card">No gateway request metadata exists yet. Input text is never displayed or persisted.</div>;
-  return <article className="panel table-panel"><div className="panel-header"><div><span className="eyebrow">PRIVACY-PRESERVING HISTORY</span><h2>Gateway requests</h2></div><Clock3 size={19}/></div><div className="operation-table"><div className="table-head"><span>Request</span><span>Client</span><span>State</span><span>Path</span><span>Queue</span><span>Total</span><span>Time</span></div>{requests.map((request) => <div className="table-row" key={request.request_id}><code>{request.request_id.slice(0, 8)}…</code><span>{request.client ?? "rejected identity"}</span><span className={`registry-status ${request.status}`}>{request.failure_code ?? request.status}</span><span>{request.cold == null ? "—" : request.cold ? "cold" : "warm"}</span><span>{formatMs(request.queue_time_ms)}</span><span>{formatMs(request.total_latency_ms)}</span><span>{formatTime(request.created_at)}</span></div>)}</div></article>;
+  if (!requests.length) return <div className="state-card">Er zijn nog geen metadata van gatewayaanvragen. Invoertekst wordt nooit getoond of bewaard.</div>;
+  return <article className="panel table-panel"><div className="panel-header"><div><span className="eyebrow">Privacyvriendelijke geschiedenis</span><h2>Gatewayaanvragen</h2></div><Clock3 size={19}/></div><div className="operation-table"><div className="table-head"><span>Aanvraag</span><span>Client</span><span>Status</span><span>Pad</span><span>Wachtrij</span><span>Totaal</span><span>Tijd</span></div>{requests.map((request) => <div className="table-row" key={request.request_id}><code>{request.request_id.slice(0, 8)}…</code><span>{request.client ?? "geweigerde identiteit"}</span><span className={`registry-status ${request.status}`}>{request.failure_code ?? request.status}</span><span>{request.cold == null ? "—" : request.cold ? "koud" : "warm"}</span><span>{formatMs(request.queue_time_ms)}</span><span>{formatMs(request.total_latency_ms)}</span><span>{formatTime(request.created_at)}</span></div>)}</div></article>;
 }
 
 function Clients({ clients, token, onChanged, onError }: { clients: ServiceClient[]; token: string; onChanged: () => Promise<void>; onError: (message: string | null) => void }) {
@@ -267,7 +325,7 @@ function Clients({ clients, token, onChanged, onError }: { clients: ServiceClien
     try { await api.revokeServiceCredential(clientId, token); await onChanged(); }
     catch (cause: unknown) { onError(errorMessage(cause)); }
   };
-  return <section className="grid-two"><form className="panel client-form" onSubmit={submit}><span className="eyebrow">SCOPED IDENTITY</span><h2>Create service client</h2><label>Name<input required pattern="[a-z][a-z0-9-]*" value={name} onChange={(event) => setName(event.target.value)} /></label><label>Requests per minute<input type="number" min="1" max="10000" value={rpm} onChange={(event) => setRpm(Number(event.target.value))} /></label><p>Scope is fixed to <code>rag.embedding@1</code>; concurrency starts conservatively at one.</p><button type="submit"><KeyRound size={15}/>Create one-time credential</button>{created ? <div className="one-time-secret"><strong>Copy this credential now</strong><code>{created.credential}</code><small>Only its hash is stored. It cannot be retrieved again.</small></div> : null}</form><article className="panel evidence-list"><div className="panel-header"><div><span className="eyebrow">CLIENTS</span><h2>Authorized consumers</h2></div><KeyRound size={19}/></div>{clients.length ? clients.map((client) => <div className="client-row" key={client.id}><div><strong>{client.name}</strong><span>{client.allowed_capabilities.join(", ")} · {client.requests_per_minute}/min · last used {formatTime(client.last_used_at)}</span></div><button className="danger" disabled={client.status !== "active"} onClick={() => revoke(client.id)}>{client.status === "active" ? "Revoke" : "Revoked"}</button></div>) : <p>No service clients created.</p>}</article></section>;
+  return <section className="grid-two"><form className="panel client-form" onSubmit={submit}><span className="eyebrow">Beperkte identiteit</span><h2>Serviceclient aanmaken</h2><label>Naam<input required pattern="[a-z][a-z0-9-]*" value={name} onChange={(event) => setName(event.target.value)} /></label><label>Aanvragen per minuut<input type="number" min="1" max="10000" value={rpm} onChange={(event) => setRpm(Number(event.target.value))} /></label><p>Het bereik ligt vast op <code>rag.embedding@1</code>; gelijktijdigheid start voorzichtig op één.</p><button type="submit"><KeyRound size={15}/>Eenmalige toegangssleutel aanmaken</button>{created ? <div className="one-time-secret"><strong>Kopieer deze toegangssleutel nu</strong><code>{created.credential}</code><small>Alleen de hash wordt bewaard. Ze kan niet opnieuw worden opgehaald.</small></div> : null}</form><article className="panel evidence-list"><div className="panel-header"><div><span className="eyebrow">Serviceclients</span><h2>Geautoriseerde afnemers</h2></div><KeyRound size={19}/></div>{clients.length ? clients.map((client) => <div className="client-row" key={client.id}><div><strong>{client.name}</strong><span>{client.allowed_capabilities.join(", ")} · {client.requests_per_minute}/min · laatst gebruikt {formatTime(client.last_used_at)}</span></div><button className="danger" disabled={client.status !== "active"} onClick={() => revoke(client.id)}>{client.status === "active" ? "Intrekken" : "Ingetrokken"}</button></div>) : <p>Nog geen serviceclients aangemaakt.</p>}</article></section>;
 }
 
 type ModalityResult = GatewayInvokeResponse | OCRInvokeResponse | VisionEmbeddingResponse | SpeechTranscriptionResponse;
@@ -292,16 +350,16 @@ function Playground() {
     try {
       if (capability === "rag.embedding") setResult(await api.invokeEmbedding(input, credential));
       else {
-        if (!file) throw new Error("Choose a local fixture first");
+        if (!file) throw new Error("Kies eerst een lokaal testbestand");
         const encoded = await fileBase64(file);
         if (capability === "document.ocr") {
-          if (file.type !== "image/png" && file.type !== "image/jpeg") throw new Error("OCR accepts PNG or JPEG");
+          if (file.type !== "image/png" && file.type !== "image/jpeg") throw new Error("OCR accepteert PNG of JPEG");
           setResult(await api.invokeOcr(encoded, file.type, credential));
         } else if (capability === "vision.embedding") {
-          if (file.type !== "image/png" && file.type !== "image/jpeg") throw new Error("Vision accepts PNG or JPEG");
+          if (file.type !== "image/png" && file.type !== "image/jpeg") throw new Error("Vision accepteert PNG of JPEG");
           setResult(await api.invokeVisionEmbedding(encoded, file.type, credential));
         } else {
-          if (file.type !== "audio/wav" && !file.name.toLowerCase().endsWith(".wav")) throw new Error("Transcription accepts WAV");
+          if (file.type !== "audio/wav" && !file.name.toLowerCase().endsWith(".wav")) throw new Error("Transcriptie accepteert WAV");
           setResult(await api.invokeTranscription(encoded, credential));
         }
       }
@@ -309,18 +367,18 @@ function Playground() {
     catch (cause: unknown) { setFailure(errorMessage(cause)); }
     finally { setRunning(false); }
   };
-  const output = result ? ("data" in result ? `${result.data.length} × ${result.dimension} finite values` : "text" in result ? result.text || "valid empty text" : "typed output") : "";
-  return <form className="panel playground" onSubmit={invoke}><div className="panel-header"><div><span className="eyebrow">REAL GATEWAY PATH</span><h2>Capability playground</h2></div><Play size={20}/></div><p>The client selects a capability contract. No model name, path, or runtime engine is accepted here.</p><label>Capability<select value={capability} onChange={(event) => { setCapability(event.target.value as typeof capability); setResult(null); }}><option value="rag.embedding">rag.embedding@1</option><option value="document.ocr">document.ocr@1</option><option value="vision.embedding">vision.embedding@1</option><option value="speech.transcription">speech.transcription@1</option></select></label><label>Service credential<input required type="password" autoComplete="off" value={credential} onChange={(event) => setCredential(event.target.value)} /></label>{capability === "rag.embedding" ? <label>Input text<textarea required maxLength={8192} value={input} onChange={(event) => setInput(event.target.value)} /></label> : <label>{capability === "speech.transcription" ? "WAV audio" : "PNG or JPEG image"}<input required type="file" accept={capability === "speech.transcription" ? ".wav,audio/wav" : "image/png,image/jpeg"} onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>}<button disabled={running}>{running ? "Invoking…" : "Invoke capability"}</button>{failure ? <div className="error-banner"><strong>Typed gateway failure</strong><span>{failure}</span></div> : null}{result ? <div className="playground-result"><span className={`registry-status ${result.execution.cold ? "candidate" : "ready"}`}>{result.execution.cold ? "cold" : "warm"}</span><Evidence label="Request ID" value={result.request_id}/><Evidence label="Output" value={output}/>{"embedding_space_id" in result ? <Evidence label="Embedding space" value={result.embedding_space_id}/> : null}<Evidence label="Total / inference" value={`${formatMs(result.execution.timings.total_ms)} / ${formatMs(result.execution.timings.inference_ms)}`}/></div> : null}</form>;
+  const output = result ? ("data" in result ? `${result.data.length} × ${result.dimension} eindige waarden` : "text" in result ? result.text || "geldige lege tekst" : "getypeerde uitvoer") : "";
+  return <form className="panel playground" onSubmit={invoke}><div className="panel-header"><div><span className="eyebrow">Echt gatewaypad</span><h2>Capability-testomgeving</h2></div><Play size={20}/></div><p>De client kiest een capability-contract. Hier wordt geen modelnaam, pad of runtime-engine aanvaard.</p><label>Capability<select value={capability} onChange={(event) => { setCapability(event.target.value as typeof capability); setResult(null); }}><option value="rag.embedding">rag.embedding@1</option><option value="document.ocr">document.ocr@1</option><option value="vision.embedding">vision.embedding@1</option><option value="speech.transcription">speech.transcription@1</option></select></label><label>Toegangssleutel van de service<input required type="password" autoComplete="off" value={credential} onChange={(event) => setCredential(event.target.value)} /></label>{capability === "rag.embedding" ? <label>Invoertekst<textarea required maxLength={8192} value={input} onChange={(event) => setInput(event.target.value)} /></label> : <label>{capability === "speech.transcription" ? "WAV-audio" : "PNG- of JPEG-afbeelding"}<input required type="file" accept={capability === "speech.transcription" ? ".wav,audio/wav" : "image/png,image/jpeg"} onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>}<button disabled={running}>{running ? "Aanroepen…" : "Capability aanroepen"}</button>{failure ? <div className="error-banner"><strong>Getypeerde gatewayfout</strong><span>{failure}</span></div> : null}{result ? <div className="playground-result"><span className={`registry-status ${result.execution.cold ? "candidate" : "ready"}`}>{result.execution.cold ? "cold" : "warm"}</span><Evidence label="Aanvraag-ID" value={result.request_id}/><Evidence label="Uitvoer" value={output}/>{"embedding_space_id" in result ? <Evidence label="Embeddingruimte" value={result.embedding_space_id}/> : null}<Evidence label="Totaal / inferentie" value={`${formatMs(result.execution.timings.total_ms)} / ${formatMs(result.execution.timings.inference_ms)}`}/></div> : null}</form>;
 }
 
 function AdminBoundary({ unlocked, children }: { unlocked: boolean; children: ReactNode }) {
-  return unlocked ? <>{children}</> : <div className="state-card">Read-only access. Administrative operations require an active admin Console session.</div>;
+  return unlocked ? <>{children}</> : <div className="state-card">Alleen-lezen toegang. Beheeracties vereisen een actieve admin-Consolesessie.</div>;
 }
 
 function Evidence({ label, value }: { label: string; value: string }) { return <div className="evidence-row"><span>{label}</span><strong title={value}>{value}</strong></div>; }
-function formatBytes(value: number): string { return `${(value / 1024 ** 3).toFixed(2)} GiB`; }
-function formatMs(value?: number | null): string { return value == null ? "—" : `${value.toFixed(1)} ms`; }
-function formatTime(value?: string | null): string { return value ? new Date(value).toLocaleString() : "never"; }
+function formatBytes(value: number): string { return `${formatDecimal(value / 1024 ** 3, 2)} GiB`; }
+function formatMs(value?: number | null): string { return value == null ? "—" : `${formatDecimal(value, 1)} ms`; }
+function formatTime(value?: string | null): string { return value ? formatDateTime(value) : "nooit"; }
 function capabilityReadFailure(cause: unknown): CapabilityReadFailure {
   const apiFailure = cause instanceof ApiError ? cause : null;
   const offline = apiFailure === null && ((cause instanceof TypeError) || (typeof navigator !== "undefined" && navigator.onLine === false));
@@ -328,15 +386,15 @@ function capabilityReadFailure(cause: unknown): CapabilityReadFailure {
   const failureCode = apiFailure?.details.failure_code;
   const code = typeof failureCode === "string" ? failureCode : apiFailure?.code ?? (apiFailure ? `HTTP_${apiFailure.status}` : offline ? "NETWORK_UNAVAILABLE" : "UNKNOWN_ERROR");
   const retryable = apiFailure ? apiFailure.status === 408 || apiFailure.status === 429 || apiFailure.status >= 500 : offline;
-  const rawMessage = cause instanceof Error ? cause.message : "Capability state could not be read";
+  const rawMessage = cause instanceof Error ? cause.message : "De capability-status kon niet worden gelezen";
   const message = rawMessage.replace(/\s+\(correlation [^)]+\)$/, "");
   const nextAction = offline
-    ? "Restore the connection to the ModelForge API, then retry this read."
+    ? "Herstel de verbinding met de ModelForge-API en probeer deze leesactie dan opnieuw."
     : apiFailure?.status === 401 || apiFailure?.status === 403
-      ? "Check the active Console identity and its read access, then retry."
+      ? "Controleer de actieve Console-identiteit en haar leestoegang en probeer dan opnieuw."
       : retryable
-        ? "Retry this read. If it continues to fail, share the failure code and correlation ID with the operator team."
-        : "Review the API response and Console access, then retry after addressing the reported failure.";
+        ? "Probeer deze leesactie opnieuw. Blijft ze mislukken, deel dan de foutcode en het correlatie-ID met het operatorteam."
+        : "Controleer het API-antwoord en de Console-toegang en probeer opnieuw nadat je de gemelde fout hebt verholpen.";
   return { kind, message, code, correlationId: apiFailure?.correlationId ?? null, retryable, nextAction };
 }
-function errorMessage(cause: unknown): string { return cause instanceof ApiError ? `${cause.message}${typeof cause.details.failure_code === "string" ? ` (${cause.details.failure_code})` : ""}` : cause instanceof Error ? cause.message : "Capability operation failed"; }
+function errorMessage(cause: unknown): string { return cause instanceof ApiError ? `${cause.message}${typeof cause.details.failure_code === "string" ? ` (${cause.details.failure_code})` : ""}` : cause instanceof Error ? cause.message : "Capability-actie mislukt"; }

@@ -7,10 +7,10 @@ const candidate = (id: string): DeploymentCandidate => ({ id, artifact_set_id: `
 const profile = (id: string): RuntimeProfile => ({ id: `profile-${id}`, name: `Profile ${id}`, artifact_set_id: `artifact-${id}`, modality: "embedding", fingerprint: `fingerprint-${id}` } as RuntimeProfile);
 const approval = (id: string, target = "B"): ProductionApproval => ({ id, deployment_candidate_id: target, artifact_set_id: `artifact-${target}`, runtime_profile_id: `profile-${target}`, compute_node_id: `node-${target}`, status: "approved", stale: false } as ProductionApproval);
 const base = () => ({ candidates: [candidate("A"), candidate("B")], profiles: [profile("A"), profile("B")], deployments: [] as CapabilityDeployment[], approvals: [] as ProductionApproval[], token: operatorCredentialReference(), onChanged: vi.fn(async () => {}) });
-const choose = (value = "B") => fireEvent.change(screen.getByLabelText("Candidate binding"), { target: { value } });
-const review = () => { screen.getAllByRole("checkbox").forEach(box => fireEvent.click(box)); fireEvent.change(screen.getByLabelText("Reviewed license identifier"), { target: { value: "Apache-2.0" } }); };
-const approveButton = () => screen.getByRole("button", { name: "1. Record reviewed approval" });
-const promoteButton = () => screen.getByRole("button", { name: "2. Promote exact binding" });
+const choose = (value = "B") => fireEvent.change(screen.getByLabelText("Kandidaatkoppeling"), { target: { value } });
+const review = () => { screen.getAllByRole("checkbox").forEach(box => fireEvent.click(box)); fireEvent.change(screen.getByLabelText("Nagekeken licentie-ID"), { target: { value: "Apache-2.0" } }); };
+const approveButton = () => screen.getByRole("button", { name: "1. Nagekeken goedkeuring vastleggen" });
+const promoteButton = () => screen.getByRole("button", { name: "2. Exacte koppeling promoveren" });
 beforeEach(() => { setOperatorCredential("disposable-test-admin"); vi.spyOn(api, "approveProduction").mockResolvedValue(approval("new")); vi.spyOn(api, "promoteCandidate").mockResolvedValue({} as CapabilityDeployment); });
 afterEach(() => { cleanup(); clearOperatorCredential(); vi.restoreAllMocks(); });
 describe("Exact binding production gate", () => {
@@ -22,11 +22,11 @@ describe("Exact binding production gate", () => {
   it("preserves reviewed B on reorder but clears everything when selecting A", () => {
     const props = base(); const view = render(<PromotionGate {...props} />); choose(); review();
     view.rerender(<PromotionGate {...props} candidates={[candidate("B"), candidate("A")]} />); expect(approveButton()).toBeEnabled();
-    choose("A"); expect(screen.getByLabelText("Reviewed license identifier")).toHaveValue(""); expect(screen.getAllByRole("checkbox").every(box => !(box as HTMLInputElement).checked)).toBe(true); fireEvent.click(approveButton()); expect(api.approveProduction).not.toHaveBeenCalled();
+    choose("A"); expect(screen.getByLabelText("Nagekeken licentie-ID")).toHaveValue(""); expect(screen.getAllByRole("checkbox").every(box => !(box as HTMLInputElement).checked)).toBe(true); fireEvent.click(approveButton()); expect(api.approveProduction).not.toHaveBeenCalled();
   });
   it.each(["artifact_set_id", "runtime_profile_id", "compute_node_id", "runtime_probe_id", "compatibility_assessment_id"] as const)("clears review when %s changes under the same candidate ID", key => {
     const props = base(); const view = render(<PromotionGate {...props} />); choose(); review();
-    view.rerender(<PromotionGate {...props} candidates={[candidate("A"), { ...candidate("B"), [key]: "changed" }]} />); expect(approveButton()).toBeDisabled(); expect(screen.getByLabelText("Reviewed license identifier")).toHaveValue("");
+    view.rerender(<PromotionGate {...props} candidates={[candidate("A"), { ...candidate("B"), [key]: "changed" }]} />); expect(approveButton()).toBeDisabled(); expect(screen.getByLabelText("Nagekeken licentie-ID")).toHaveValue("");
   });
   it("clears review when the linked profile fingerprint changes", () => {
     const props = base(); const view = render(<PromotionGate {...props} />); choose(); review(); view.rerender(<PromotionGate {...props} profiles={[profile("A"), { ...profile("B"), fingerprint: "changed" }]} />); expect(approveButton()).toBeDisabled();
@@ -38,10 +38,10 @@ describe("Exact binding production gate", () => {
     render(<PromotionGate {...base()} profiles={profiles} />); choose(); expect(approveButton()).toBeDisabled(); expect(promoteButton()).toBeDisabled(); expect(screen.getByRole("status")).toBeInTheDocument();
   });
   it.each([{ stale: true }, { revoked_at: "2026-09-08" }, { status: "pending" }, { artifact_set_id: "wrong" }, { runtime_profile_id: "wrong" }, { compute_node_id: "wrong" }, { deployment_candidate_id: "A" }])("rejects unusable approval history %j but permits new review", invalid => {
-    render(<PromotionGate {...base()} approvals={[{ ...approval("bad"), ...invalid }]} />); choose(); fireEvent.change(screen.getByLabelText("Production approval"), { target: { value: "bad" } }); expect(promoteButton()).toBeDisabled(); review(); expect(approveButton()).toBeEnabled();
+    render(<PromotionGate {...base()} approvals={[{ ...approval("bad"), ...invalid }]} />); choose(); fireEvent.change(screen.getByLabelText("Productiegoedkeuring"), { target: { value: "bad" } }); expect(promoteButton()).toBeDisabled(); review(); expect(approveButton()).toBeEnabled();
   });
   it("requires explicit approval ID even with multiple usable approvals", async () => {
-    render(<PromotionGate {...base()} approvals={[approval("first"), approval("second")]} />); choose(); expect(promoteButton()).toBeDisabled(); fireEvent.change(screen.getByLabelText("Production approval"), { target: { value: "second" } }); fireEvent.click(promoteButton()); await act(async () => {}); expect(api.promoteCandidate).toHaveBeenCalledWith("B", expect.objectContaining({ production_approval_id: "second" }), operatorCredentialReference());
+    render(<PromotionGate {...base()} approvals={[approval("first"), approval("second")]} />); choose(); expect(promoteButton()).toBeDisabled(); fireEvent.change(screen.getByLabelText("Productiegoedkeuring"), { target: { value: "second" } }); fireEvent.click(promoteButton()); await act(async () => {}); expect(api.promoteCandidate).toHaveBeenCalledWith("B", expect.objectContaining({ production_approval_id: "second" }), operatorCredentialReference());
   });
   it("suppresses repeated approval requests and ignores late errors after a target change", async () => {
     let reject!: (cause: Error) => void; vi.mocked(api.approveProduction).mockImplementation(() => new Promise((_, no) => { reject = no; }));
@@ -52,16 +52,16 @@ describe("Exact binding production gate", () => {
   });
   it("blocks stable replacement but not nonstable history, including arriving stable records", () => {
     const props = { ...base(), approvals: [approval("valid")] }; const stable = { id: "stable", capability: "rag.embedding", contract_version: 1, production: true, status: "stable", deployment_candidate_id: "old", production_approval_id: "old-approval" } as CapabilityDeployment;
-    const view = render(<PromotionGate {...props} deployments={[{ ...stable, status: "drained" }]} />); choose(); review(); fireEvent.change(screen.getByLabelText("Production approval"), { target: { value: "valid" } }); expect(promoteButton()).toBeEnabled(); view.rerender(<PromotionGate {...props} deployments={[stable]} />); expect(promoteButton()).toBeDisabled(); expect(approveButton()).toBeDisabled(); expect(screen.getByRole("region", { name: "Current stable deployment" })).toHaveTextContent("old-approval");
+    const view = render(<PromotionGate {...props} deployments={[{ ...stable, status: "drained" }]} />); choose(); review(); fireEvent.change(screen.getByLabelText("Productiegoedkeuring"), { target: { value: "valid" } }); expect(promoteButton()).toBeEnabled(); view.rerender(<PromotionGate {...props} deployments={[stable]} />); expect(promoteButton()).toBeDisabled(); expect(approveButton()).toBeDisabled(); expect(screen.getByRole("region", { name: "Huidige stabiele uitrol" })).toHaveTextContent("old-approval");
   });
   it("shows typed server race failures without fallback or retry", async () => {
-    vi.mocked(api.promoteCandidate).mockRejectedValue(new ApiError("Stable exists", 409, { failure_code: "STABLE_DEPLOYMENT_EXISTS" })); render(<PromotionGate {...base()} approvals={[approval("valid")]} />); choose(); fireEvent.change(screen.getByLabelText("Production approval"), { target: { value: "valid" } }); fireEvent.click(promoteButton()); await act(async () => {}); expect(screen.getByRole("alert")).toHaveTextContent("STABLE_DEPLOYMENT_EXISTS"); expect(api.promoteCandidate).toHaveBeenCalledTimes(1);
+    vi.mocked(api.promoteCandidate).mockRejectedValue(new ApiError("Stable exists", 409, { failure_code: "STABLE_DEPLOYMENT_EXISTS" })); render(<PromotionGate {...base()} approvals={[approval("valid")]} />); choose(); fireEvent.change(screen.getByLabelText("Productiegoedkeuring"), { target: { value: "valid" } }); fireEvent.click(promoteButton()); await act(async () => {}); expect(screen.getByRole("alert")).toHaveTextContent("STABLE_DEPLOYMENT_EXISTS"); expect(api.promoteCandidate).toHaveBeenCalledTimes(1);
   });
   it("suppresses duplicate promotion and isolates completion after session replacement", async () => {
     let resolve!: (value: CapabilityDeployment) => void;
     vi.mocked(api.promoteCandidate).mockImplementation(() => new Promise(yes => { resolve = yes; }));
     const props = { ...base(), approvals: [approval("valid")] }; render(<PromotionGate {...props} />); choose();
-    fireEvent.change(screen.getByLabelText("Production approval"), { target: { value: "valid" } });
+    fireEvent.change(screen.getByLabelText("Productiegoedkeuring"), { target: { value: "valid" } });
     fireEvent.click(promoteButton()); fireEvent.click(promoteButton()); expect(api.promoteCandidate).toHaveBeenCalledTimes(1);
     setOperatorCredential("replacement-session"); await act(async () => resolve({} as CapabilityDeployment));
     expect(props.onChanged).not.toHaveBeenCalled();

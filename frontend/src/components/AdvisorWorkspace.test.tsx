@@ -22,9 +22,9 @@ describe("M7 Advisor workspace", () => {
       generated_at: "2026-08-25T15:00:00Z",
     }])))));
     render(<AdvisorWorkspace />);
-    expect(await screen.findByText("KEEP CURRENT")).toBeInTheDocument();
+    expect(await screen.findByText("Nauwelijks voordeel — huidig model behouden")).toBeInTheDocument();
     expect(screen.getByText("critical regression")).toBeInTheDocument();
-    expect(screen.getByText(/Production action: none/)).toBeInTheDocument();
-    expect(screen.getByText(/HIGH CONFIDENCE/)).toBeInTheDocument();
+    expect(screen.getByText(/Productieactie: geen/)).toBeInTheDocument();
+    expect(screen.getByText(/betrouwbaarheid HOOG/)).toBeInTheDocument();
   });
 });

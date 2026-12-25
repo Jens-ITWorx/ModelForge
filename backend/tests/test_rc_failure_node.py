@@ -102,6 +102,11 @@ def test_nvml_unknown_refuses_invoke_and_cleans_request_without_worker_fallback(
 
     budget = service.scheduler_overview()[0]
     assert budget.attribution_confidence == "UNKNOWN"
+    assert budget.observation_state == ("UNAVAILABLE" if telemetry_failure == "missing" else "STALE")
+    assert budget.telemetry_stale_after_seconds == service.settings.scheduler_telemetry_stale_seconds
+    if telemetry_failure == "missing":
+        assert budget.observed_free_vram_bytes is None
+
     assert budget.schedulable_free_vram_bytes == 0
     plan = service.dry_run_placement(promoted.id, PlacementPlanRequest(priority="production"))
     assert plan.verdict == "REJECT_HEALTH"

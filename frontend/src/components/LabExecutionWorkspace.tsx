@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Ban, FlaskConical, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, ApiError, operatorCredentialReference, operatorSessionVersion } from "../lib/api";
 import type { OperatorIdentity } from "../lib/api";
+import { formatDecimal, formatDateTime, formatNumber } from "../lib/format";
 import type {
   CapabilityDeployment, CapabilityExperiment, DeploymentCandidate, ExecutionApproval,
   HardwareState, LabExecutionRunResponse, LabExecutionStartRequest, LabInput, LabLimits,
@@ -31,55 +32,60 @@ const emptyEvidence: Evidence = {
   candidates: [], profiles: [], approvals: [], probes: [], hardware: emptyHardware, deployments: [], routes: [],
 };
 const targetFacts: ReadonlyArray<[keyof LabTarget, string]> = [
-  ["deployment_candidate_id", "LAB candidate"], ["artifact_set_id", "Artifact set"],
-  ["runtime_profile_id", "Runtime profile"], ["compute_node_id", "Compute node"],
-  ["execution_approval_id", "LAB execution approval"],
+  ["deployment_candidate_id", "LAB-kandidaat"], ["artifact_set_id", "Artifactset"],
+  ["runtime_profile_id", "Runtimeprofiel"], ["compute_node_id", "Rekennode"],
+  ["execution_approval_id", "LAB-uitvoeringsgoedkeuring"],
 ];
 const blockerDescriptions: Record<string, string> = {
-  INPUT_LIMIT_EXCEEDED: "The text exceeds a configured item or character limit. Shorten the sample.",
-  PAYLOAD_LIMIT_EXCEEDED: "The encoded request exceeds the configured gateway limit. Shorten the sample.",
-  CAPABILITY_CONTRACT_UNAVAILABLE: "The rag.embedding@1 contract is unavailable in this server configuration.",
-  CANDIDATE_NOT_FOUND: "The selected candidate no longer exists. Refresh Lab evidence.",
-  CANDIDATE_NOT_LAB_READY: "The candidate is no longer eligible for LAB execution.",
-  TARGET_IDENTITY_MISMATCH: "The selected artifact, profile or node no longer matches the candidate.",
-  EVIDENCE_MISSING: "Required candidate, profile, node, probe or approval evidence is missing.",
-  EVIDENCE_IDENTITY_MISMATCH: "The reviewed evidence belongs to a different exact target.",
-  CAPABILITY_PROFILE_MISMATCH: "The selected runtime profile does not support text embeddings.",
-  RUNTIME_POLICY_UNSUPPORTED: "LAB execution requires offline runtime execution with remote code disabled.",
-  NODE_NOT_READY: "The compute node is no longer online, enabled and LAB eligible.",
-  ASSESSMENT_STALE_OR_BLOCKED: "Compatibility evidence is stale or has unresolved blockers. Review Runtime evidence.",
-  LAB_APPROVAL_STALE: "The exact LAB approval expired, was revoked or no longer matches current evidence.",
-  ARTIFACT_EVIDENCE_MISSING: "Current artifact evidence is unavailable.",
-  PROBE_NOT_COMPLETED: "A successfully completed probe for this exact target is required.",
-  PROBE_OUTPUT_INVALID: "The completed probe does not establish the embedding output contract.",
-  PROBED_ACCELERATOR_MISSING: "The accelerator used by the probe is no longer available on this node.",
+  INPUT_LIMIT_EXCEEDED: "De tekst overschrijdt een ingestelde limiet voor items of tekens. Verkort het voorbeeld.",
+  PAYLOAD_LIMIT_EXCEEDED: "Het gecodeerde verzoek overschrijdt de ingestelde gatewaylimiet. Verkort het voorbeeld.",
+  CAPABILITY_CONTRACT_UNAVAILABLE: "Het contract rag.embedding@1 is niet beschikbaar in deze serverconfiguratie.",
+  CANDIDATE_NOT_FOUND: "De gekozen kandidaat bestaat niet meer. Vernieuw het LAB-bewijs.",
+  CANDIDATE_NOT_LAB_READY: "De kandidaat komt niet langer in aanmerking voor LAB-uitvoering.",
+  TARGET_IDENTITY_MISMATCH: "Het gekozen artifact, profiel of de gekozen node komt niet meer overeen met de kandidaat.",
+  EVIDENCE_MISSING: "Vereist bewijs voor kandidaat, profiel, node, probe of goedkeuring ontbreekt.",
+  EVIDENCE_IDENTITY_MISMATCH: "Het beoordeelde bewijs hoort bij een ander exact doel.",
+  CAPABILITY_PROFILE_MISMATCH: "Het gekozen runtimeprofiel ondersteunt geen tekst-embeddings.",
+  RUNTIME_POLICY_UNSUPPORTED: "LAB-uitvoering vereist offline runtime-uitvoering met uitgeschakelde externe code.",
+  NODE_NOT_READY: "De rekennode is niet meer online, ingeschakeld en geschikt voor LAB.",
+  ASSESSMENT_STALE_OR_BLOCKED: "Het compatibiliteitsbewijs is verouderd of heeft onopgeloste blokkades. Bekijk het runtimebewijs.",
+  LAB_APPROVAL_STALE: "De exacte LAB-goedkeuring is verlopen, ingetrokken of komt niet meer overeen met het actuele bewijs.",
+  ARTIFACT_EVIDENCE_MISSING: "Actueel artifactbewijs is niet beschikbaar.",
+  PROBE_NOT_COMPLETED: "Een geslaagd afgeronde probe voor dit exacte doel is vereist.",
+  PROBE_OUTPUT_INVALID: "De afgeronde probe bewijst het embedding-uitvoercontract niet.",
+  PROBED_ACCELERATOR_MISSING: "De accelerator die de probe gebruikte, is niet meer beschikbaar op deze node.",
 };
 const apiErrorDescriptions: Record<string, string> = {
-  LAB_TARGET_NOT_FOUND: "The selected LAB deployment is no longer available. Refresh evidence.",
-  LAB_TARGET_MISMATCH: "The deployment identity no longer matches the selected candidate.",
-  LAB_TARGET_NOT_ROUTABLE: "The exact experiment deployment or its active route changed. Refresh evidence.",
-  LAB_TARGET_CHANGED: "The selected target changed after acceptance. Review current evidence before starting another run.",
-  LAB_TARGET_EVIDENCE_MISSING: "Required deployment or accelerator evidence is unavailable.",
-  LAB_APPROVAL_STALE: "The exact LAB approval is stale or missing. Review the approval and refresh evidence.",
-  LAB_ADMISSION_BLOCKED: "The server's final admission check found a blocker. Review the reported reasons.",
-  LAB_INPUT_NOT_SUPPORTED: "This operator execution endpoint supports text embeddings only.",
-  LAB_IDEMPOTENCY_CONFLICT: "This retry key is already bound to a different request. Refresh and check the target again.",
-  LAB_IDEMPOTENCY_KEY_INVALID: "The retry key was rejected. Retry with a new preflight after refreshing.",
-  LAB_RUN_NOT_FOUND: "This run is no longer available to the current operator session.",
-  REQUEST_PAYLOAD_EXPIRED: "The short-lived input payload expired before execution completed.",
-  REQUEST_TIMEOUT: "The run exceeded its bounded queue or execution time.",
-  LAB_WORKER_LEASE_STALE: "The worker stopped reporting before completion. The run was interrupted.",
+  LAB_TARGET_NOT_FOUND: "De gekozen LAB-deployment is niet meer beschikbaar. Vernieuw het bewijs.",
+  LAB_TARGET_MISMATCH: "De deployment-identiteit komt niet meer overeen met de gekozen kandidaat.",
+  LAB_TARGET_NOT_ROUTABLE: "De exacte experimentdeployment of de actieve route is gewijzigd. Vernieuw het bewijs.",
+  LAB_TARGET_CHANGED: "Het gekozen doel is gewijzigd na aanvaarding. Bekijk het actuele bewijs voor je een nieuwe run start.",
+  LAB_TARGET_EVIDENCE_MISSING: "Vereist bewijs voor deployment of accelerator is niet beschikbaar.",
+  LAB_APPROVAL_STALE: "De exacte LAB-goedkeuring is verouderd of ontbreekt. Bekijk de goedkeuring en vernieuw het bewijs.",
+  LAB_ADMISSION_BLOCKED: "De laatste toelatingscontrole van de server vond een blokkade. Bekijk de gemelde redenen.",
+  LAB_INPUT_NOT_SUPPORTED: "Dit uitvoeringsendpoint voor operators ondersteunt alleen tekst-embeddings.",
+  LAB_IDEMPOTENCY_CONFLICT: "Deze herpoging-sleutel hoort al bij een ander verzoek. Vernieuw en controleer het doel opnieuw.",
+  LAB_IDEMPOTENCY_KEY_INVALID: "De herpoging-sleutel is geweigerd. Probeer opnieuw met een nieuwe preflight na het vernieuwen.",
+  LAB_RUN_NOT_FOUND: "Deze run is niet meer beschikbaar voor de huidige operatorsessie.",
+  REQUEST_PAYLOAD_EXPIRED: "De kortlevende invoerpayload is verlopen voor de uitvoering klaar was.",
+  REQUEST_TIMEOUT: "De run overschreed zijn begrensde wachtrij- of uitvoeringstijd.",
+  LAB_WORKER_LEASE_STALE: "De worker stopte met rapporteren voor de run klaar was. De run is onderbroken.",
+};
+const statusLabel: Record<LabExecutionRunResponse["status"], string> = {
+  accepted: "aanvaard", preparing: "voorbereiden", queued: "in wachtrij", running: "bezig",
+  cancel_requested: "annulering aangevraagd", completed: "voltooid", failed: "mislukt",
+  cancelled: "geannuleerd", interrupted: "onderbroken",
 };
 const statusCopy: Record<LabExecutionRunResponse["status"], string> = {
-  accepted: "The server accepted the run. Scheduler admission is pending.",
-  preparing: "The selected model is being prepared on its LAB node.",
-  queued: "The run is queued for its selected LAB deployment.",
-  running: "The worker is executing the bounded text embedding request.",
-  cancel_requested: "Cancellation is requested. The worker will confirm it at a safe boundary.",
-  completed: "The bounded run completed.",
-  failed: "The bounded run failed. Review its typed failure code.",
-  cancelled: "The worker confirmed cancellation.",
-  interrupted: "The run was interrupted before completion.",
+  accepted: "De server heeft de run aanvaard. De toelating door de scheduler is in afwachting.",
+  preparing: "Het gekozen model wordt voorbereid op zijn LAB-node.",
+  queued: "De run staat in de wachtrij voor de gekozen LAB-deployment.",
+  running: "De worker voert het begrensde tekst-embeddingverzoek uit.",
+  cancel_requested: "Annulering is aangevraagd. De worker bevestigt die op een veilig punt.",
+  completed: "De begrensde run is voltooid.",
+  failed: "De begrensde run is mislukt. Bekijk de bijbehorende foutcode.",
+  cancelled: "De worker heeft de annulering bevestigd.",
+  interrupted: "De run is onderbroken voor hij klaar was.",
 };
 
 type Evidence = {
@@ -176,7 +182,7 @@ function summarizeError(cause: unknown): Problem {
       : [];
     return {
       code,
-      message: apiErrorDescriptions[code] ?? `The LAB service returned HTTP ${cause.status}. Use the error code and correlation ID when reviewing logs.`,
+      message: apiErrorDescriptions[code] ?? `De LAB-service gaf HTTP ${cause.status} terug. Gebruik de foutcode en de correlatie-ID bij het nakijken van logs.`,
       status: cause.status,
       correlationId: cause.correlationId,
       blockers,
@@ -184,7 +190,7 @@ function summarizeError(cause: unknown): Problem {
   }
   return {
     code: "NETWORK_OUTCOME_UNKNOWN",
-    message: "No confirmed response was received. Check the session and connection before retrying.",
+    message: "Er is geen bevestigd antwoord ontvangen. Controleer de sessie en de verbinding voor je opnieuw probeert.",
     blockers: [],
   };
 }
@@ -197,19 +203,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function finite(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value); }
-function bytes(value: unknown): string { return finite(value) && value >= 0 ? `${(value / 1024 ** 3).toFixed(2)} GiB` : "UNKNOWN"; }
-function metric(value: unknown, suffix = ""): string { return finite(value) ? `${value.toFixed(1)}${suffix}` : "UNKNOWN"; }
+function bytes(value: unknown): string { return finite(value) && value >= 0 ? `${formatDecimal(value / 1024 ** 3, 2)} GiB` : "Onbekend"; }
+function metric(value: unknown, suffix = ""): string { return finite(value) ? `${formatDecimal(value, 1)}${suffix}` : "Onbekend"; }
 function dateTime(value: string | null | undefined): string {
-  if (!value || !Number.isFinite(Date.parse(value))) return "UNKNOWN";
-  return new Date(value).toLocaleString();
+  if (!value || !Number.isFinite(Date.parse(value))) return "Onbekend";
+  return formatDateTime(value);
 }
 function duration(start: string, end: string): string {
   const from = Date.parse(start);
   const to = Date.parse(end);
-  return Number.isFinite(from) && Number.isFinite(to) && to >= from ? `${(to - from).toFixed(0)} ms` : "UNKNOWN";
+  return Number.isFinite(from) && Number.isFinite(to) && to >= from ? `${(to - from).toFixed(0)} ms` : "Onbekend";
 }
 function statusClass(value: string): string { return value.toLowerCase().replaceAll("_", "-"); }
-function blockerCopy(code: string): string { return blockerDescriptions[code] ?? "The server reported an unresolved blocker. Review current LAB evidence before retrying."; }
+function blockerCopy(code: string): string { return blockerDescriptions[code] ?? "De server meldde een onopgeloste blokkade. Bekijk het actuele LAB-bewijs voor je opnieuw probeert."; }
 
 export function LabExecutionWorkspace({ role = "viewer", active = true }: { role?: OperatorIdentity["role"]; active?: boolean }) {
   const [evidence, setEvidence] = useState<Evidence>(emptyEvidence);
@@ -339,7 +345,7 @@ export function LabExecutionWorkspace({ role = "viewer", active = true }: { role
       experiment_route_id: selectedRoute.id,
     };
     if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_REQUEST_BYTES) {
-      setPreflightProblem({ code: "INPUT_LIMIT_EXCEEDED", message: "The complete request exceeds the 48 KiB browser limit. Shorten the sample.", blockers: [] });
+      setPreflightProblem({ code: "INPUT_LIMIT_EXCEEDED", message: "Het volledige verzoek overschrijdt de browserlimiet van 48 KiB. Verkort het voorbeeld.", blockers: [] });
       return;
     }
     const key = formKey;
@@ -365,7 +371,7 @@ export function LabExecutionWorkspace({ role = "viewer", active = true }: { role
       if (response.execution_started !== false || response.permission_granted !== false
         || (response.checks_passed && (!bindingMatches || response.blockers.length > 0))
         || (!response.checks_passed && response.blockers.length === 0)) {
-        setPreflightProblem({ code: "PREFLIGHT_RESPONSE_MISMATCH", message: "The server response did not confirm this exact target and bounded request. Refresh evidence before continuing.", blockers: [] });
+        setPreflightProblem({ code: "PREFLIGHT_RESPONSE_MISMATCH", message: "Het serverantwoord bevestigde dit exacte doel en het begrensde verzoek niet. Vernieuw het bewijs voor je verdergaat.", blockers: [] });
         return;
       }
       setPreflight({ key, response });
@@ -397,7 +403,7 @@ export function LabExecutionWorkspace({ role = "viewer", active = true }: { role
       };
       try { pending = { body, idempotencyKey: randomIdempotencyKey() }; }
       catch {
-        setStartProblem({ code: "IDEMPOTENCY_KEY_UNAVAILABLE", message: "A secure retry key could not be created. Refresh the page and check the request again.", blockers: [] });
+        setStartProblem({ code: "IDEMPOTENCY_KEY_UNAVAILABLE", message: "Er kon geen veilige herpoging-sleutel gemaakt worden. Vernieuw de pagina en controleer het verzoek opnieuw.", blockers: [] });
         return;
       }
     }
@@ -421,7 +427,7 @@ export function LabExecutionWorkspace({ role = "viewer", active = true }: { role
       setPendingStart(null);
       setText("");
       invalidatePreflight();
-      if (!snapshotMatches) setStartProblem({ code: "LAB_RUN_TARGET_MISMATCH", message: "The accepted run snapshot differs from the selected request. Keep this run ID for review and refresh the evidence before another run.", blockers: [] });
+      if (!snapshotMatches) setStartProblem({ code: "LAB_RUN_TARGET_MISMATCH", message: "De momentopname van de aanvaarde run wijkt af van het gekozen verzoek. Bewaar deze run-ID voor nazicht en vernieuw het bewijs voor je een nieuwe run start.", blockers: [] });
     } catch (cause) {
       if (!current() || session !== operatorSessionVersion()) return;
       const problem = summarizeError(cause);
@@ -474,79 +480,79 @@ export function LabExecutionWorkspace({ role = "viewer", active = true }: { role
   return <div className="lab-execution-workspace">
     <section className="lab-execution-boundary panel" aria-labelledby="lab-execution-title">
       <div className="lab-execution-boundary-icon"><FlaskConical size={19} aria-hidden="true" /></div>
-      <div><span className="eyebrow">ISOLATED LAB · RAG.EMBEDDING@1</span><h2 id="lab-execution-title">Operator execution</h2>
-        <p>Check one bounded text sample, review current blockers, then deliberately start it against an exact LAB candidate, experiment deployment and active route.</p>
-        <span className="benchmark-boundary-note"><ShieldCheck size={14} aria-hidden="true" /> Production routes and traffic are not changed. Nothing is promoted when a run completes.</span>
+      <div><span className="eyebrow">Geïsoleerde LAB · rag.embedding@1</span><h2 id="lab-execution-title">Uitvoering door operator</h2>
+        <p>Controleer één begrensd tekstvoorbeeld, bekijk de actuele blokkades en start het daarna bewust op een exacte LAB-kandidaat, experimentdeployment en actieve route.</p>
+        <span className="benchmark-boundary-note"><ShieldCheck size={14} aria-hidden="true" /> Productieroutes en -verkeer blijven ongewijzigd. Er wordt niets gepromoveerd wanneer een run voltooid is.</span>
       </div>
     </section>
 
-    {!canOperate ? <p className="benchmark-readonly" role="status">A verified operator or administrator session is required to check, start, read or cancel LAB runs.</p> : null}
-    {loadProblem ? <ProblemNotice title="LAB target evidence could not be refreshed" problem={loadProblem} onRetry={() => void load()} retryLabel="Retry evidence load" /> : null}
-    {loading ? <div className="state-card" role="status"><span className="state-spinner" />Loading exact LAB candidates, approvals, deployments and routes…</div> : null}
+    {!canOperate ? <p className="benchmark-readonly" role="status">Een geverifieerde operator- of beheerderssessie is vereist om LAB-runs te controleren, te starten, te lezen of te annuleren.</p> : null}
+    {loadProblem ? <ProblemNotice title="LAB-doelbewijs kon niet vernieuwd worden" problem={loadProblem} onRetry={() => void load()} retryLabel="Bewijs opnieuw laden" /> : null}
+    {loading ? <div className="state-card" role="status"><span className="state-spinner" />Exacte LAB-kandidaten, goedkeuringen, deployments en routes laden…</div> : null}
 
     {canOperate ? <>
-      <section className="benchmark-overview-grid" aria-label="Exact LAB candidate and route selection">
+      <section className="benchmark-overview-grid" aria-label="Selectie van exacte LAB-kandidaat en route">
         <article className="panel lab-execution-target-card">
-          <div className="panel-header"><div><span className="eyebrow">ELIGIBLE LAB CANDIDATE</span><h2>Choose the exact target</h2></div><Activity size={19} aria-hidden="true" /></div>
-          <button type="button" className="lab-execution-refresh" disabled={loading || preflighting || starting || Boolean(pendingStart) || runIsActive} onClick={() => void load()}><RefreshCw size={14} aria-hidden="true" />Refresh LAB evidence</button>
+          <div className="panel-header"><div><span className="eyebrow">Geschikte LAB-kandidaat</span><h2>Kies het exacte doel</h2></div><Activity size={19} aria-hidden="true" /></div>
+          <button type="button" className="lab-execution-refresh" disabled={loading || preflighting || starting || Boolean(pendingStart) || runIsActive} onClick={() => void load()}><RefreshCw size={14} aria-hidden="true" />LAB-bewijs vernieuwen</button>
           <fieldset disabled={formLocked}>
-            <label>Embedding candidate<select value={candidateId} onChange={(event) => changeCandidate(event.target.value)}>
-              <option value="">Select a LAB-ready candidate</option>{candidateOptions.map((option) => <option key={option.candidate.id} value={option.candidate.id}>{option.candidate.id} · {option.profile.name} · {option.node.display_name}</option>)}
+            <label>Embedding-kandidaat<select value={candidateId} onChange={(event) => changeCandidate(event.target.value)}>
+              <option value="">Kies een LAB-klare kandidaat</option>{candidateOptions.map((option) => <option key={option.candidate.id} value={option.candidate.id}>{option.candidate.id} · {option.profile.name} · {option.node.display_name}</option>)}
             </select></label>
-            <label>Experiment deployment<select value={deploymentId} disabled={!candidateOption} onChange={(event) => changeDeployment(event.target.value)}>
-              <option value="">Select the candidate experiment</option>{candidateOption?.deployments.map(({ deployment }) => <option key={deployment.id} value={deployment.id}>{deployment.id} · {deployment.status}</option>)}
+            <label>Experimentdeployment<select value={deploymentId} disabled={!candidateOption} onChange={(event) => changeDeployment(event.target.value)}>
+              <option value="">Kies het experiment van de kandidaat</option>{candidateOption?.deployments.map(({ deployment }) => <option key={deployment.id} value={deployment.id}>{deployment.id} · {deployment.status}</option>)}
             </select></label>
-            <label>Active experiment route<select value={routeId} disabled={!deploymentOption} onChange={(event) => changeRoute(event.target.value)}>
-              <option value="">Select the matching active route</option>{deploymentOption?.routes.map((route) => <option key={route.id} value={route.id}>{route.route_key} · {route.purpose}</option>)}
+            <label>Actieve experimentroute<select value={routeId} disabled={!deploymentOption} onChange={(event) => changeRoute(event.target.value)}>
+              <option value="">Kies de bijbehorende actieve route</option>{deploymentOption?.routes.map((route) => <option key={route.id} value={route.id}>{route.route_key} · {route.purpose}</option>)}
             </select></label>
           </fieldset>
           {candidateOption ? <dl className="benchmark-facts">
             {targetFacts.map(([field, label]) => <Fact key={field} label={label} value={candidateOption.target[field]} />)}
-            <Fact label="Candidate state" value="LAB ready · non-production" />
-            {deploymentOption ? <Fact label="Capability deployment" value={deploymentOption.deployment.id} /> : null}
-            {selectedRoute ? <Fact label="Experiment route" value={`${selectedRoute.route_key} · ${selectedRoute.id}`} /> : null}
-          </dl> : <p>Only LAB-ready embedding candidates with a current matching approval, completed probe, online LAB node, candidate experiment deployment and active exact route are offered.</p>}
-          {!loading && !candidateOptions.length ? <p className="benchmark-inline-warning">No eligible embedding candidate has an active exact experiment route. Refresh evidence after reviewing Runtime and LAB setup.</p> : null}
+            <Fact label="Status kandidaat" value="LAB-klaar · niet-productie" />
+            {deploymentOption ? <Fact label="Capability-deployment" value={deploymentOption.deployment.id} /> : null}
+            {selectedRoute ? <Fact label="Experimentroute" value={`${selectedRoute.route_key} · ${selectedRoute.id}`} /> : null}
+          </dl> : <p>Alleen LAB-klare embeddingkandidaten met een actuele passende goedkeuring, afgeronde probe, online LAB-node, experimentdeployment als kandidaat en actieve exacte route worden aangeboden.</p>}
+          {!loading && !candidateOptions.length ? <p className="benchmark-inline-warning">Geen enkele geschikte embeddingkandidaat heeft een actieve exacte experimentroute. Vernieuw het bewijs nadat je de Runtime- en LAB-instelling hebt bekeken.</p> : null}
         </article>
 
         <article className="panel lab-execution-input-card">
-          <div className="panel-header"><div><span className="eyebrow">BOUNDED INPUT · MEMORY ONLY</span><h2>Check a text sample</h2></div><ShieldCheck size={19} aria-hidden="true" /></div>
-          <p>Enter one text sample, up to 8,192 characters. The browser holds it only in this active form; after the server confirms acceptance, the form clears. The server keeps a short-lived execution payload and returns redacted metadata.</p>
-          <label>Embedding text<textarea aria-label="Embedding text" value={text} maxLength={MAX_TEXT_CHARACTERS} rows={5} disabled={formLocked || !selectedRoute}
-            onChange={(event) => changeText(event.target.value)} placeholder="Enter a small, non-sensitive sample" /></label>
-          <small>{text.length.toLocaleString()} / {MAX_TEXT_CHARACTERS.toLocaleString()} characters · 60-second run · 10-second queue · one concurrent request · 5-minute input retention</small>
-          {preflightMatchesForm && preflight?.response ? <p className="lab-execution-check-summary" role="status">Preflight input digest {preflight.response.input_summary.sha256} · {preflight.response.input_summary.encoded_bytes.toLocaleString()} encoded bytes</p> : null}
+          <div className="panel-header"><div><span className="eyebrow">Begrensde invoer · alleen in geheugen</span><h2>Tekstvoorbeeld controleren</h2></div><ShieldCheck size={19} aria-hidden="true" /></div>
+          <p>Voer één tekstvoorbeeld in, maximaal 8.192 tekens. De browser bewaart het alleen in dit actieve formulier; nadat de server de aanvaarding bevestigt, wordt het formulier leeggemaakt. De server houdt een kortlevende uitvoerpayload bij en geeft geredigeerde metadata terug.</p>
+          <label>Embeddingtekst<textarea aria-label="Embeddingtekst" value={text} maxLength={MAX_TEXT_CHARACTERS} rows={5} disabled={formLocked || !selectedRoute}
+            onChange={(event) => changeText(event.target.value)} placeholder="Voer een klein, niet-gevoelig voorbeeld in" /></label>
+          <small>{formatNumber(text.length)} / {formatNumber(MAX_TEXT_CHARACTERS)} tekens · run van 60 seconden · wachtrij van 10 seconden · één gelijktijdig verzoek · invoer 5 minuten bewaard</small>
+          {preflightMatchesForm && preflight?.response ? <p className="lab-execution-check-summary" role="status">Preflight-invoerdigest {preflight.response.input_summary.sha256} · {formatNumber(preflight.response.input_summary.encoded_bytes)} gecodeerde bytes</p> : null}
           <button type="button" className="benchmark-primary-action" disabled={formLocked || !selectedRoute || !selectedInput} onClick={() => void checkRequest()}>
-            <ShieldCheck size={14} aria-hidden="true" />{preflighting ? "Checking current evidence…" : "Check request readiness"}
+            <ShieldCheck size={14} aria-hidden="true" />{preflighting ? "Actueel bewijs controleren…" : "Gereedheid van verzoek controleren"}
           </button>
-          {preflightProblem ? <ProblemNotice title="Preflight could not be confirmed" problem={preflightProblem} /> : null}
-          {preflightMatchesForm && preflight ? <section className="lab-execution-preflight-result" aria-label="Execution preflight result" aria-live="polite">
-            <h3>{preflight.response.checks_passed ? "Snapshot checks passed" : "Request blocked"}</h3>
-            <p>No inference ran and no execution permission was granted by this check. The run endpoint repeats admission against the current target.</p>
+          {preflightProblem ? <ProblemNotice title="Preflight kon niet bevestigd worden" problem={preflightProblem} /> : null}
+          {preflightMatchesForm && preflight ? <section className="lab-execution-preflight-result" aria-label="Resultaat van uitvoeringspreflight" aria-live="polite">
+            <h3>{preflight.response.checks_passed ? "Momentopnamecontroles geslaagd" : "Verzoek geblokkeerd"}</h3>
+            <p>Er is geen inferentie uitgevoerd en deze controle verleent geen uitvoeringsrechten. Het run-endpoint herhaalt de toelating tegen het actuele doel.</p>
             {preflight.response.blockers.length ? <ul>{preflight.response.blockers.map((code) => <li key={code}>{blockerCopy(code)} <code>{/^[A-Z_]{1,80}$/.test(code) ? code : "UNKNOWN_BLOCKER"}</code></li>)}</ul> : null}
             <dl className="benchmark-facts">
-              <Fact label="Input SHA-256" value={preflight.response.input_summary.sha256} />
-              <Fact label="Input count" value={preflight.response.input_summary.item_count} />
-              <Fact label="Encoded bytes" value={preflight.response.input_summary.encoded_bytes} />
-              <Fact label="Permission granted" value={preflight.response.permission_granted ? "Yes" : "No"} />
+              <Fact label="Invoer-SHA-256" value={preflight.response.input_summary.sha256} />
+              <Fact label="Aantal invoeritems" value={preflight.response.input_summary.item_count} />
+              <Fact label="Gecodeerde bytes" value={preflight.response.input_summary.encoded_bytes} />
+              <Fact label="Toestemming verleend" value={preflight.response.permission_granted ? "Ja" : "Nee"} />
             </dl>
           </section> : null}
         </article>
       </section>
 
       <section className="benchmark-start-panel panel" aria-labelledby="lab-execution-start-title">
-        <div><span className="eyebrow">EXPLICIT OPERATOR ACTION</span><h2 id="lab-execution-start-title">Start one bounded run</h2>
-          <p>Starting creates an actor-scoped run. Input expires after five minutes. The exact deployment and route are checked again by the server before worker dispatch.</p>
+        <div><span className="eyebrow">Expliciete operatoractie</span><h2 id="lab-execution-start-title">Eén begrensde run starten</h2>
+          <p>Starten maakt een run aan die aan jouw sessie gebonden is. De invoer verloopt na vijf minuten. De server controleert de exacte deployment en route opnieuw voor de run naar de worker gaat.</p>
         </div>
         <button type="button" className="benchmark-primary-action" disabled={(!pendingStart && !startReady) || starting || !current()} onClick={() => void startRun()}>
-          <FlaskConical size={15} aria-hidden="true" />{starting ? "Starting LAB run…" : pendingStart ? "Retry same start request" : "Start embedding run"}
+          <FlaskConical size={15} aria-hidden="true" />{starting ? "LAB-run starten…" : pendingStart ? "Zelfde startverzoek opnieuw proberen" : "Embeddingrun starten"}
         </button>
-        {pendingStart ? <small role="status">The POST outcome is uncertain. Retry sends the same request with the same idempotency key; the server will return the existing run if it was already accepted.</small> : null}
-        {startProblem ? <ProblemNotice title={startProblem.code === "LAB_RUN_TARGET_MISMATCH" ? "Run accepted with a target mismatch" : pendingStart ? "Run acceptance was not confirmed" : "Run could not be started"} problem={startProblem} /> : null}
-        {runIsActive ? <small>A LAB run is still active. Wait for a terminal status before starting another run.</small> : null}
+        {pendingStart ? <small role="status">De uitkomst van de POST is onzeker. Opnieuw proberen verstuurt hetzelfde verzoek met dezelfde idempotentiesleutel; de server geeft de bestaande run terug als die al aanvaard was.</small> : null}
+        {startProblem ? <ProblemNotice title={startProblem.code === "LAB_RUN_TARGET_MISMATCH" ? "Run aanvaard met afwijkend doel" : pendingStart ? "Aanvaarding van de run is niet bevestigd" : "Run kon niet gestart worden"} problem={startProblem} /> : null}
+        {runIsActive ? <small>Er is nog een LAB-run actief. Wacht op een eindstatus voor je een nieuwe run start.</small> : null}
       </section>
 
-      {activeRun ? <article className="panel benchmark-detail" aria-label="LAB run status and results" aria-live="polite">
+      {activeRun ? <article className="panel benchmark-detail" aria-label="Status en resultaten van LAB-run" aria-live="polite">
         <RunDetail run={activeRun} refreshing={refreshingRun} cancelling={cancelling} stale={runIsStale}
           lastConfirmedReadAt={lastConfirmedReadAt} problem={runProblem} onRefresh={() => void refreshRun()} onCancel={() => void cancelRun()} />
       </article> : null}
@@ -556,9 +562,9 @@ export function LabExecutionWorkspace({ role = "viewer", active = true }: { role
 
 function ProblemNotice({ title, problem, onRetry, retryLabel }: { title: string; problem: Problem; onRetry?: () => void; retryLabel?: string }) {
   return <div className="error-banner" role="alert"><strong>{title}</strong><span>{problem.message}</span>
-    <code>{problem.code}{problem.status ? ` · HTTP ${problem.status}` : ""}{problem.correlationId ? ` · correlation ${problem.correlationId}` : ""}</code>
+    <code>{problem.code}{problem.status ? ` · HTTP ${problem.status}` : ""}{problem.correlationId ? ` · correlatie ${problem.correlationId}` : ""}</code>
     {problem.blockers.length ? <ul>{problem.blockers.map((code) => <li key={code}>{blockerCopy(code)} <code>{code}</code></li>)}</ul> : null}
-    {onRetry ? <button type="button" onClick={onRetry}>{retryLabel ?? "Retry"}</button> : null}
+    {onRetry ? <button type="button" onClick={onRetry}>{retryLabel ?? "Opnieuw proberen"}</button> : null}
   </div>;
 }
 
@@ -584,82 +590,82 @@ function RunDetail({ run, refreshing, cancelling, stale, lastConfirmedReadAt, pr
   const canCancel = cancelableStatuses.has(run.status);
   return <div className="benchmark-run-detail">
     <header className="benchmark-run-detail-header">
-      <div><span className="eyebrow">{run.capability} · OPERATOR-SCOPED</span><h2>Run status and result</h2><code>{run.id}</code></div>
-      <div className="lab-execution-run-actions"><span className={`status-chip ${statusClass(run.status)}`}>{run.status.replaceAll("_", " ")}</span>
-        <button type="button" aria-label="Refresh LAB run status" disabled={refreshing} onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />{refreshing ? "Refreshing…" : "Refresh"}</button>
+      <div><span className="eyebrow">{run.capability} · Operatorgebonden</span><h2>Runstatus en resultaat</h2><code>{run.id}</code></div>
+      <div className="lab-execution-run-actions"><span className={`status-chip ${statusClass(run.status)}`}>{statusLabel[run.status]}</span>
+        <button type="button" aria-label="LAB-runstatus vernieuwen" disabled={refreshing} onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />{refreshing ? "Vernieuwen…" : "Vernieuwen"}</button>
       </div>
     </header>
-    <p className="lab-execution-status-copy" role="status">{statusCopy[run.status]}{lastConfirmedReadAt ? ` Last confirmed ${dateTime(lastConfirmedReadAt)}.` : ""}</p>
-    {stale && problem ? <ProblemNotice title="Showing the last confirmed run status" problem={problem} /> : null}
-    {activeStatuses.has(run.status) ? <progress className="lab-execution-progress" aria-label="LAB run is active" /> : null}
-    {activeStatuses.has(run.status) ? <p className="lab-execution-evidence-note">Progress is reported as lifecycle status. The run endpoint does not provide a numeric work counter.</p> : null}
-    {canCancel ? <button type="button" className="danger benchmark-cancel" disabled={cancelling} onClick={onCancel}><Ban size={14} aria-hidden="true" />{cancelling ? "Requesting cancellation…" : "Cancel run"}</button> : null}
-    {run.status === "cancel_requested" ? <p className="benchmark-inline-warning">The run remains active until the worker reaches a safe boundary and acknowledges cancellation.</p> : null}
-    {run.failure_code ? <p className="benchmark-inline-error" role="alert"><strong>Failure code</strong><code>{run.failure_code}</code></p> : null}
-    {run.cancellation_acknowledged_at ? <p className="lab-execution-status-copy">Cancellation acknowledged at {dateTime(run.cancellation_acknowledged_at)}.</p> : null}
+    <p className="lab-execution-status-copy" role="status">{statusCopy[run.status]}{lastConfirmedReadAt ? ` Laatst bevestigd ${dateTime(lastConfirmedReadAt)}.` : ""}</p>
+    {stale && problem ? <ProblemNotice title="Laatst bevestigde runstatus wordt getoond" problem={problem} /> : null}
+    {activeStatuses.has(run.status) ? <progress className="lab-execution-progress" aria-label="LAB-run is actief" /> : null}
+    {activeStatuses.has(run.status) ? <p className="lab-execution-evidence-note">De voortgang wordt gemeld als levenscyclusstatus. Het run-endpoint levert geen numerieke werkteller.</p> : null}
+    {canCancel ? <button type="button" className="danger benchmark-cancel" disabled={cancelling} onClick={onCancel}><Ban size={14} aria-hidden="true" />{cancelling ? "Annulering aanvragen…" : "Run annuleren"}</button> : null}
+    {run.status === "cancel_requested" ? <p className="benchmark-inline-warning">De run blijft actief tot de worker een veilig punt bereikt en de annulering bevestigt.</p> : null}
+    {run.failure_code ? <p className="benchmark-inline-error" role="alert"><strong>Foutcode</strong><code>{run.failure_code}</code></p> : null}
+    {run.cancellation_acknowledged_at ? <p className="lab-execution-status-copy">Annulering bevestigd om {dateTime(run.cancellation_acknowledged_at)}.</p> : null}
 
-    <section aria-labelledby="lab-execution-output-title"><div className="benchmark-section-heading"><span className="eyebrow">REDACTED RESULT</span><h3 id="lab-execution-output-title">Output metadata</h3></div>
+    <section aria-labelledby="lab-execution-output-title"><div className="benchmark-section-heading"><span className="eyebrow">Geredigeerd resultaat</span><h3 id="lab-execution-output-title">Uitvoermetadata</h3></div>
       <div className="benchmark-metric-grid">
-        <Metric label="Output type" value={typeof output.type === "string" ? output.type : "UNKNOWN"} />
-        <Metric label="Vector dimension" value={finite(output.dimension) ? String(output.dimension) : "UNKNOWN"} />
-        <Metric label="Output item count" value={finite(output.item_count) ? String(output.item_count) : "UNKNOWN"} />
-        <Metric label="Embedding space" value={typeof output.embedding_space_id === "string" ? output.embedding_space_id : "UNKNOWN"} />
-        <Metric label="Output SHA-256" value={typeof output.sha256 === "string" ? output.sha256 : "UNKNOWN"} />
-        <Metric label="Content logged" value={output.content_logged === false ? "No" : output.content_logged === true ? "Yes" : "UNKNOWN"} />
+        <Metric label="Uitvoertype" value={typeof output.type === "string" ? output.type : "Onbekend"} />
+        <Metric label="Vectordimensie" value={finite(output.dimension) ? String(output.dimension) : "Onbekend"} />
+        <Metric label="Aantal uitvoeritems" value={finite(output.item_count) ? String(output.item_count) : "Onbekend"} />
+        <Metric label="Embeddingruimte" value={typeof output.embedding_space_id === "string" ? output.embedding_space_id : "Onbekend"} />
+        <Metric label="Uitvoer-SHA-256" value={typeof output.sha256 === "string" ? output.sha256 : "Onbekend"} />
+        <Metric label="Inhoud gelogd" value={output.content_logged === false ? "Nee" : output.content_logged === true ? "Ja" : "Onbekend"} />
       </div>
     </section>
 
-    <section aria-labelledby="lab-execution-timing-title"><div className="benchmark-section-heading"><span className="eyebrow">SERVER TIMESTAMPS</span><h3 id="lab-execution-timing-title">Timing</h3></div>
+    <section aria-labelledby="lab-execution-timing-title"><div className="benchmark-section-heading"><span className="eyebrow">Servertijdstempels</span><h3 id="lab-execution-timing-title">Tijdsverloop</h3></div>
       <div className="benchmark-metric-grid">
-        <Metric label="Accepted at" value={dateTime(run.created_at)} />
-        <Metric label="Invocation started" value={dateTime(run.started_at)} />
-        <Metric label="Finished at" value={dateTime(run.finished_at)} />
-        <Metric label="Accepted to finish" value={run.finished_at ? duration(run.created_at, run.finished_at) : "UNKNOWN"} />
-        <Metric label="Gateway queue time" value="UNKNOWN" />
-        <Metric label="Model load time" value="UNKNOWN" />
-        <Metric label="Inference time" value="UNKNOWN" />
-        <Metric label="Input expires at" value={dateTime(run.input_payload_expires_at)} />
+        <Metric label="Aanvaard op" value={dateTime(run.created_at)} />
+        <Metric label="Aanroep gestart" value={dateTime(run.started_at)} />
+        <Metric label="Voltooid op" value={dateTime(run.finished_at)} />
+        <Metric label="Van aanvaarding tot einde" value={run.finished_at ? duration(run.created_at, run.finished_at) : "Onbekend"} />
+        <Metric label="Wachttijd in gateway" value="Onbekend" />
+        <Metric label="Laadtijd van model" value="Onbekend" />
+        <Metric label="Inferentietijd" value="Onbekend" />
+        <Metric label="Invoer verloopt op" value={dateTime(run.input_payload_expires_at)} />
       </div>
-      <p className="lab-execution-evidence-note">The current run response provides timestamps but does not expose separate Gateway queue, model-load or inference timings. Those values stay UNKNOWN.</p>
+      <p className="lab-execution-evidence-note">Het huidige runantwoord bevat tijdstempels maar geen aparte timing voor gatewaywachtrij, modelladen of inferentie. Die waarden blijven onbekend.</p>
     </section>
 
-    <section aria-labelledby="lab-execution-gpu-title"><div className="benchmark-section-heading"><span className="eyebrow">ALLOWLISTED WORKER OBSERVATION</span><h3 id="lab-execution-gpu-title">GPU observations</h3></div>
+    <section aria-labelledby="lab-execution-gpu-title"><div className="benchmark-section-heading"><span className="eyebrow">Toegestane workerwaarneming</span><h3 id="lab-execution-gpu-title">GPU-waarnemingen</h3></div>
       <div className="benchmark-metric-grid">
-        <Metric label="Observation availability" value={typeof observation.availability === "string" ? observation.availability.toUpperCase() : "UNKNOWN"} />
-        <Metric label="Worker source" value={typeof observation.source === "string" ? observation.source : "UNKNOWN"} />
-        <Metric label="Worker-reported GPU UUID" value={typeof workerMetrics.gpu_uuid === "string" ? workerMetrics.gpu_uuid : "UNKNOWN"} />
-        <Metric label="Selected accelerator match" value={observation.device_matches_target === true ? "Yes" : observation.device_matches_target === false ? "No" : "UNKNOWN"} />
-        <Metric label="Used VRAM" value={targetMatched ? bytes(workerMetrics.used_vram_bytes) : "UNKNOWN"} />
-        <Metric label="Worker process VRAM" value={targetMatched ? bytes(workerMetrics.process_used_vram_bytes) : "UNKNOWN"} />
-        <Metric label="Free VRAM" value={targetMatched ? bytes(workerMetrics.free_vram_bytes) : "UNKNOWN"} />
-        <Metric label="GPU utilization" value={targetMatched ? metric(workerMetrics.gpu_utilization_percent, "%") : "UNKNOWN"} />
-        <Metric label="Temperature" value={targetMatched ? metric(workerMetrics.temperature_c, " °C") : "UNKNOWN"} />
-        <Metric label="Power draw" value={targetMatched ? metric(workerMetrics.power_draw_w, " W") : "UNKNOWN"} />
+        <Metric label="Beschikbaarheid waarneming" value={typeof observation.availability === "string" ? observation.availability.toUpperCase() : "Onbekend"} />
+        <Metric label="Bron van worker" value={typeof observation.source === "string" ? observation.source : "Onbekend"} />
+        <Metric label="GPU-UUID gemeld door worker" value={typeof workerMetrics.gpu_uuid === "string" ? workerMetrics.gpu_uuid : "Onbekend"} />
+        <Metric label="Overeenkomst met gekozen accelerator" value={observation.device_matches_target === true ? "Ja" : observation.device_matches_target === false ? "Nee" : "Onbekend"} />
+        <Metric label="Gebruikt VRAM" value={targetMatched ? bytes(workerMetrics.used_vram_bytes) : "Onbekend"} />
+        <Metric label="VRAM van workerproces" value={targetMatched ? bytes(workerMetrics.process_used_vram_bytes) : "Onbekend"} />
+        <Metric label="Vrij VRAM" value={targetMatched ? bytes(workerMetrics.free_vram_bytes) : "Onbekend"} />
+        <Metric label="GPU-gebruik" value={targetMatched ? metric(workerMetrics.gpu_utilization_percent, "%") : "Onbekend"} />
+        <Metric label="Temperatuur" value={targetMatched ? metric(workerMetrics.temperature_c, " °C") : "Onbekend"} />
+        <Metric label="Stroomverbruik" value={targetMatched ? metric(workerMetrics.power_draw_w, " W") : "Onbekend"} />
       </div>
-      {!targetMatched ? <p className="lab-execution-evidence-note">GPU measurements are shown only when the worker confirms that the observed device matches the selected accelerator.</p> : null}
+      {!targetMatched ? <p className="lab-execution-evidence-note">GPU-metingen worden alleen getoond wanneer de worker bevestigt dat het waargenomen toestel overeenkomt met de gekozen accelerator.</p> : null}
     </section>
 
-    <details className="benchmark-provenance"><summary>Exact run target and input summary</summary>
+    <details className="benchmark-provenance"><summary>Exact doel van de run en invoersamenvatting</summary>
       <dl className="benchmark-facts">
-        <Fact label="Candidate" value={snapshotString(snapshot, "candidate_id")} />
-        <Fact label="Capability deployment" value={snapshotString(snapshot, "deployment_id")} />
-        <Fact label="Experiment route" value={snapshotString(snapshot, "experiment_route_id")} />
-        <Fact label="Artifact set" value={snapshotString(snapshot, "artifact_set_id")} />
-        <Fact label="Runtime profile" value={snapshotString(snapshot, "runtime_profile_id")} />
-        <Fact label="Compute node" value={snapshotString(snapshot, "compute_node_id")} />
-        <Fact label="Execution approval" value={snapshotString(snapshot, "execution_approval_id")} />
-        <Fact label="Input SHA-256" value={run.input_summary.sha256} />
-        <Fact label="Input count" value={run.input_summary.item_count} />
-        <Fact label="Encoded input bytes" value={run.input_summary.encoded_bytes} />
-        <Fact label="Input retention" value={`${run.retention_seconds} seconds`} />
+        <Fact label="Kandidaat" value={snapshotString(snapshot, "candidate_id")} />
+        <Fact label="Capability-deployment" value={snapshotString(snapshot, "deployment_id")} />
+        <Fact label="Experimentroute" value={snapshotString(snapshot, "experiment_route_id")} />
+        <Fact label="Artifactset" value={snapshotString(snapshot, "artifact_set_id")} />
+        <Fact label="Runtimeprofiel" value={snapshotString(snapshot, "runtime_profile_id")} />
+        <Fact label="Rekennode" value={snapshotString(snapshot, "compute_node_id")} />
+        <Fact label="Uitvoeringsgoedkeuring" value={snapshotString(snapshot, "execution_approval_id")} />
+        <Fact label="Invoer-SHA-256" value={run.input_summary.sha256} />
+        <Fact label="Aantal invoeritems" value={run.input_summary.item_count} />
+        <Fact label="Gecodeerde invoerbytes" value={run.input_summary.encoded_bytes} />
+        <Fact label="Bewaartermijn invoer" value={`${run.retention_seconds} seconden`} />
       </dl>
     </details>
-    {run.status === "completed" ? <p className="lab-execution-evidence-note">Completion records LAB evidence only. Review it separately in the governed lifecycle flow. Production routing was not changed.</p> : null}
+    {run.status === "completed" ? <p className="lab-execution-evidence-note">Voltooiing registreert alleen LAB-bewijs. Beoordeel het apart in de beheerde levenscyclusflow. De productieroutering is niet gewijzigd.</p> : null}
   </div>;
 }
 
 function snapshotString(snapshot: Record<string, unknown>, key: string): string {
-  return typeof snapshot[key] === "string" ? snapshot[key] as string : "UNKNOWN";
+  return typeof snapshot[key] === "string" ? snapshot[key] as string : "Onbekend";
 }
 
 function Metric({ label, value }: { label: string; value: string }) {

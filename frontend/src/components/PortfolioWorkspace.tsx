@@ -3,6 +3,7 @@ import { Database, GitBranch, RefreshCw, ShieldAlert } from "lucide-react";
 
 import { api } from "../lib/api";
 import type { PortfolioCodeEvidence, PortfolioRepository, PortfolioRuntimeEvidence } from "../types";
+import { formatDateTime } from "../lib/format";
 
 export function PortfolioWorkspace() {
   const [repositories, setRepositories] = useState<PortfolioRepository[]>([]);
@@ -26,7 +27,7 @@ export function PortfolioWorkspace() {
       setLoaded(true);
     } catch (cause) {
       if (generation !== requestGeneration.current) return;
-      setError(cause instanceof Error ? cause.message : "Portfolio inventory could not be loaded.");
+      setError(cause instanceof Error ? cause.message : "De portfolio-inventaris kon niet geladen worden.");
     } finally {
       if (generation === requestGeneration.current) {
         setLoading(false);
@@ -44,37 +45,37 @@ export function PortfolioWorkspace() {
   const staleCount = repositories.filter((item) => item.stale_at !== null).length;
   const linkedCount = repositories.filter((item) => item.project_id !== null).length;
 
-  if (loading && !loaded) return <div className="state-card" role="status"><span className="state-spinner" />Loading saved portfolio observations…</div>;
+  if (loading && !loaded) return <div className="state-card" role="status"><span className="state-spinner" />Opgeslagen portfolio-waarnemingen laden…</div>;
 
   return <div className="evaluation-stack">
     <article className="panel evaluation-boundary"><Database size={24} /><div>
-      <span className="eyebrow">SOURCE INVENTORY · READ ONLY</span>
-      <h2>Portfolio repository observations</h2>
-      <p>This view reads the saved Gitea inventory. It does not query Gitea or runtime services directly, and the inventory endpoint does not include reconciliation run history.</p>
-      <p>A fresh observation must be submitted by a source collector. Pending changes clear only after a later source snapshot explicitly accepts the exact pending repository tuple. This workspace cannot manufacture or approve that source snapshot.</p>
+      <span className="eyebrow">Broninventaris · alleen lezen</span>
+      <h2>Waarnemingen van portfoliorepositories</h2>
+      <p>Deze weergave leest de opgeslagen Gitea-inventaris. Ze bevraagt Gitea of runtimediensten niet rechtstreeks en het inventaris-endpoint bevat geen geschiedenis van reconciliatieruns.</p>
+      <p>Een nieuwe waarneming moet door een bronverzamelaar worden ingediend. Wachtende wijzigingen verdwijnen pas nadat een latere bronsnapshot het exacte wachtende repositorytuple uitdrukkelijk aanvaardt. Deze werkruimte kan die bronsnapshot niet aanmaken of goedkeuren.</p>
     </div></article>
 
     <div className="panel-header">
-      <div><span className="eyebrow">PORTFOLIO STATUS</span><h2>Saved inventory</h2></div>
+      <div><span className="eyebrow">Portfoliostatus</span><h2>Opgeslagen inventaris</h2></div>
       <button onClick={() => void loadInventory()} disabled={refreshing} aria-busy={refreshing}>
-        <RefreshCw size={15} />{refreshing ? "Refreshing…" : "Refresh saved inventory"}
+        <RefreshCw size={15} />{refreshing ? "Vernieuwen…" : "Opgeslagen inventaris vernieuwen"}
       </button>
     </div>
 
     {error ? <div className="error-banner" role="alert">
-      <strong>Portfolio inventory unavailable</strong><span>{error}</span>
-      <button onClick={() => void loadInventory()} disabled={refreshing}>Retry portfolio inventory</button>
+      <strong>Portfolio-inventaris niet beschikbaar</strong><span>{error}</span>
+      <button onClick={() => void loadInventory()} disabled={refreshing}>Portfolio-inventaris opnieuw proberen</button>
     </div> : null}
 
-    {loaded ? <section className="metrics-grid" aria-label="Portfolio inventory status">
-      <div className="metric-card"><strong>{repositories.length}</strong><span>Repositories in inventory</span></div>
-      <div className="metric-card"><strong>{linkedCount}</strong><span>Linked to projects</span></div>
-      <div className="metric-card"><strong>{pendingCount}</strong><span>Pending head review</span></div>
-      <div className="metric-card"><strong>{staleCount}</strong><span>Stale observations</span></div>
+    {loaded ? <section className="metrics-grid" aria-label="Status van de portfolio-inventaris">
+      <div className="metric-card"><strong>{repositories.length}</strong><span>Repositories in inventaris</span></div>
+      <div className="metric-card"><strong>{linkedCount}</strong><span>Gekoppeld aan projecten</span></div>
+      <div className="metric-card"><strong>{pendingCount}</strong><span>Head-beoordeling in afwachting</span></div>
+      <div className="metric-card"><strong>{staleCount}</strong><span>Verouderde waarnemingen</span></div>
     </section> : null}
 
-    {loaded && repositories.length === 0 ? <div className="state-card"><Database size={18} />No repository observations are recorded. This does not mean the source inventory was checked successfully.</div> : null}
-    {loaded && repositories.length > 0 ? <section className="project-picker" aria-label="Repository observations">
+    {loaded && repositories.length === 0 ? <div className="state-card"><Database size={18} />Er zijn geen repositorywaarnemingen geregistreerd. Dit betekent niet dat de broninventaris met succes gecontroleerd is.</div> : null}
+    {loaded && repositories.length > 0 ? <section className="project-picker" aria-label="Repositorywaarnemingen">
       {repositories.map((repository) => <RepositoryCard key={repository.id} repository={repository} />)}
     </section> : null}
   </div>;
@@ -82,8 +83,8 @@ export function PortfolioWorkspace() {
 
 function RepositoryCard({ repository }: { repository: PortfolioRepository }) {
   const linkedTo = repository.project_id === null
-    ? "Unlinked"
-    : `Linked to ${repository.project_name ?? repository.project_key ?? repository.project_id}${repository.project_key ? ` (${repository.project_key})` : ""}`;
+    ? "Niet gekoppeld"
+    : `Gekoppeld aan ${repository.project_name ?? repository.project_key ?? repository.project_id}${repository.project_key ? ` (${repository.project_key})` : ""}`;
 
   return <article className="panel">
     <div className="panel-header"><div>
@@ -91,42 +92,42 @@ function RepositoryCard({ repository }: { repository: PortfolioRepository }) {
       <h3>{repository.slug}</h3>
     </div><div className="evaluation-title">
       <span className={`status-chip ${repository.project_id === null ? "unverified" : "active"}`}>{linkedTo}</span>
-      {repository.stale_at !== null ? <span className="status-chip stale">Stale observation</span> : null}
-      {repository.pending_head_sha !== null ? <span className="status-chip pending">Pending head review</span> : null}
+      {repository.stale_at !== null ? <span className="status-chip stale">Verouderde waarneming</span> : null}
+      {repository.pending_head_sha !== null ? <span className="status-chip pending">Head-beoordeling in afwachting</span> : null}
     </div></div>
 
     <dl className="evaluation-facts">
-      <Fact label="External repository ID" value={repository.external_repository_id} />
-      <Fact label="Default branch" value={repository.default_branch} />
-      <Fact label="Current head" value={repository.head_sha} />
-      <Fact label="Source snapshot" value={repository.snapshot_id} />
-      <Fact label="Source observed" value={formatTime(repository.observed_at)} />
-      <Fact label="Last seen" value={formatTime(repository.last_seen_at)} />
-      {repository.stale_at ? <Fact label="Marked stale" value={formatTime(repository.stale_at)} /> : null}
-      <Fact label="Snapshot digest" value={repository.snapshot_digest} />
+      <Fact label="Externe repository-ID" value={repository.external_repository_id} />
+      <Fact label="Standaardbranch" value={repository.default_branch} />
+      <Fact label="Huidige head" value={repository.head_sha} />
+      <Fact label="Bronsnapshot" value={repository.snapshot_id} />
+      <Fact label="Bron waargenomen" value={formatTime(repository.observed_at)} />
+      <Fact label="Laatst gezien" value={formatTime(repository.last_seen_at)} />
+      {repository.stale_at ? <Fact label="Als verouderd gemarkeerd" value={formatTime(repository.stale_at)} /> : null}
+      <Fact label="Snapshotdigest" value={repository.snapshot_digest} />
     </dl>
 
-    <details className="portfolio-evidence"><summary><GitBranch size={15} />Source-code evidence ({repository.code_evidence.length})</summary>
-      <CodeEvidenceList items={repository.code_evidence} emptyText="No source-code evidence was recorded for this snapshot." />
+    <details className="portfolio-evidence"><summary><GitBranch size={15} />Broncodebewijs ({repository.code_evidence.length})</summary>
+      <CodeEvidenceList items={repository.code_evidence} emptyText="Voor deze snapshot is geen broncodebewijs geregistreerd." />
     </details>
-    <details className="portfolio-evidence"><summary><Database size={15} />Runtime observations ({repository.runtime_evidence.length})</summary>
-      <RuntimeEvidenceList items={repository.runtime_evidence} emptyText="No runtime observations were recorded for this repository." />
+    <details className="portfolio-evidence"><summary><Database size={15} />Runtimewaarnemingen ({repository.runtime_evidence.length})</summary>
+      <RuntimeEvidenceList items={repository.runtime_evidence} emptyText="Voor deze repository zijn geen runtimewaarnemingen geregistreerd." />
     </details>
 
-    {repository.pending_head_sha !== null ? <section className="portfolio-pending" aria-label={`Pending source update for ${repository.slug}`}>
-      <h3><ShieldAlert size={16} />Pending source head review</h3>
-      <p>Awaiting exact accepted source snapshot. Project linkage and the current head remain unchanged until the source submitter sends a matching accepted observation.</p>
+    {repository.pending_head_sha !== null ? <section className="portfolio-pending" aria-label={`Wachtende bronupdate voor ${repository.slug}`}>
+      <h3><ShieldAlert size={16} />Beoordeling van wachtende bronhead</h3>
+      <p>In afwachting van de exacte aanvaarde bronsnapshot. De projectkoppeling en de huidige head blijven ongewijzigd tot de indiener van de bron een overeenkomstige aanvaarde waarneming verstuurt.</p>
       <dl className="evaluation-facts">
-        <Fact label="Pending head" value={repository.pending_head_sha} />
-        <Fact label="Pending branch" value={repository.pending_default_branch ?? "unknown"} />
-        <Fact label="Pending project key" value={repository.pending_project_key ?? "none"} />
-        <Fact label="Pending classification" value={repository.pending_classification?.replaceAll("_", " ") ?? "unknown"} />
-        <Fact label="Pending snapshot" value={repository.pending_snapshot_id ?? "unknown"} />
-        <Fact label="Pending observed" value={repository.pending_observed_at ? formatTime(repository.pending_observed_at) : "unknown"} />
-        <Fact label="Pending snapshot digest" value={repository.pending_snapshot_digest ?? "unknown"} />
+        <Fact label="Wachtende head" value={repository.pending_head_sha} />
+        <Fact label="Wachtende branch" value={repository.pending_default_branch ?? "onbekend"} />
+        <Fact label="Wachtende projectsleutel" value={repository.pending_project_key ?? "geen"} />
+        <Fact label="Wachtende classificatie" value={repository.pending_classification?.replaceAll("_", " ") ?? "onbekend"} />
+        <Fact label="Wachtende snapshot" value={repository.pending_snapshot_id ?? "onbekend"} />
+        <Fact label="Wachtend waargenomen" value={repository.pending_observed_at ? formatTime(repository.pending_observed_at) : "onbekend"} />
+        <Fact label="Wachtende snapshotdigest" value={repository.pending_snapshot_digest ?? "onbekend"} />
       </dl>
-      <details className="portfolio-evidence"><summary>Pending source-code evidence ({repository.pending_code_evidence.length})</summary>
-        <CodeEvidenceList items={repository.pending_code_evidence} emptyText="No pending source-code evidence was recorded." />
+      <details className="portfolio-evidence"><summary>Wachtend broncodebewijs ({repository.pending_code_evidence.length})</summary>
+        <CodeEvidenceList items={repository.pending_code_evidence} emptyText="Er is geen wachtend broncodebewijs geregistreerd." />
       </details>
     </section> : null}
   </article>;
@@ -142,10 +143,10 @@ function CodeEvidenceList({ items, emptyText }: { items: PortfolioCodeEvidence[]
 function RuntimeEvidenceList({ items, emptyText }: { items: PortfolioRuntimeEvidence[]; emptyText: string }) {
   if (!items.length) return <p>{emptyText}</p>;
   return <ul>{items.map((item) => <li key={item.component}>
-    <strong>{item.component}</strong> · {item.observation_source === "health_probe" ? "health probe" : "container inventory"} · {item.state} · observed {formatTime(item.observed_at)}
+    <strong>{item.component}</strong> · {item.observation_source === "health_probe" ? "gezondheidscontrole" : "containerinventaris"} · {item.state} · waargenomen {formatTime(item.observed_at)}
     <dl className="evaluation-facts">
-      <Fact label="Runtime revision" value={item.git_revision ?? "not reported"} />
-      <Fact label="Image digest" value={item.image_digest ?? "not reported"} />
+      <Fact label="Runtimerevisie" value={item.git_revision ?? "niet gerapporteerd"} />
+      <Fact label="Imagedigest" value={item.image_digest ?? "niet gerapporteerd"} />
     </dl>
   </li>)}</ul>;
 }
@@ -156,5 +157,5 @@ function Fact({ label, value }: { label: string; value: string }) {
 
 function formatTime(value: string): string {
   const timestamp = new Date(value);
-  return Number.isNaN(timestamp.getTime()) ? "unknown" : timestamp.toLocaleString();
+  return Number.isNaN(timestamp.getTime()) ? "onbekend" : formatDateTime(timestamp);
 }

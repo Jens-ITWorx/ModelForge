@@ -84,20 +84,20 @@ describe("Portfolio reconciliation workspace", () => {
     render(<PortfolioWorkspace />);
 
     expect(await screen.findByRole("heading", { name: "apps/examplerag" })).toBeInTheDocument();
-    expect(screen.getAllByText("Pending head review")).toHaveLength(2);
-    expect(screen.getByText("Stale observation")).toBeInTheDocument();
-    expect(screen.getByText("Linked to ExampleRAG (examplerag)")).toBeInTheDocument();
-    expect(screen.getByText("Unlinked")).toBeInTheDocument();
+    expect(screen.getAllByText("Head-beoordeling in afwachting")).toHaveLength(2);
+    expect(screen.getByText("Verouderde waarneming")).toBeInTheDocument();
+    expect(screen.getByText("Gekoppeld aan ExampleRAG (examplerag)")).toBeInTheDocument();
+    expect(screen.getByText("Niet gekoppeld")).toBeInTheDocument();
     expect(screen.getByText("gitea-snapshot-42")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Source-code evidence (1)"));
-    fireEvent.click(screen.getAllByText("Runtime observations (1)")[0]);
-    fireEvent.click(screen.getByText("Pending source-code evidence (1)"));
+    fireEvent.click(screen.getByText("Broncodebewijs (1)"));
+    fireEvent.click(screen.getAllByText("Runtimewaarnemingen (1)")[0]);
+    fireEvent.click(screen.getByText("Wachtend broncodebewijs (1)"));
     expect(screen.getAllByText("src/embed.py")).toHaveLength(2);
     expect(screen.getAllByText(/rag\.embedding@1/)).toHaveLength(2);
     expect(screen.getByText("examplerag-api")).toBeInTheDocument();
-    expect(screen.getByText(/health probe · running/i)).toBeInTheDocument();
+    expect(screen.getByText(/gezondheidscontrole · running/i)).toBeInTheDocument();
     expect(screen.getByText("d".repeat(40))).toBeInTheDocument();
-    expect(screen.getByText(/Awaiting exact accepted source snapshot/i)).toBeInTheDocument();
+    expect(screen.getByText(/In afwachting van de exacte aanvaarde bronsnapshot/i)).toBeInTheDocument();
   });
 
   it("refreshes saved inventory with GET and never posts a fabricated source snapshot", async () => {
@@ -107,8 +107,8 @@ describe("Portfolio reconciliation workspace", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<PortfolioWorkspace />);
 
-    expect(await screen.findByText(/No repository observations are recorded/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh saved inventory" }));
+    expect(await screen.findByText(/Er zijn geen repositorywaarnemingen geregistreerd/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Opgeslagen inventaris vernieuwen" }));
     expect(await screen.findByRole("heading", { name: "apps/examplerag" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0][0])).toContain("/api/v1/portfolio");
@@ -124,8 +124,8 @@ describe("Portfolio reconciliation workspace", () => {
     render(<PortfolioWorkspace />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Portfolio service unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "Retry portfolio inventory" }));
-    expect(await screen.findByText(/No repository observations are recorded/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Portfolio-inventaris opnieuw proberen" }));
+    expect(await screen.findByText(/Er zijn geen repositorywaarnemingen geregistreerd/)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 });

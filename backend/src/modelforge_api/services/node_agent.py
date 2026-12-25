@@ -85,6 +85,9 @@ def _aware(value: datetime) -> datetime:
 
 T = TypeVar("T")
 
+# How stale a node credential's last-used timestamp may get before a request writes it again.
+CREDENTIAL_LAST_USED_RESOLUTION = timedelta(seconds=60)
+
 
 class _StaticCollector[T]:
     def __init__(self, value: T) -> None:
@@ -382,7 +385,13 @@ class NodeAgentService:
         if not node.enabled:
             raise AgentAuthorizationError("compute node is disabled")
         if update_last_used:
-            credential.last_used_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            last_used = _aware(credential.last_used_at) if credential.last_used_at else None
+            # An idle worker authenticates several times a second; writing the credential row on
+            # each request was the control plane's main idle write. Revocation is still checked
+            # on every request above; only this usage timestamp is coarser.
+            if last_used is None or now - last_used >= CREDENTIAL_LAST_USED_RESOLUTION:
+                credential.last_used_at = now
         return credential, node
 
     def authenticate_with_evidence(

@@ -250,7 +250,7 @@ class LabRunService:
             request_id=uuid4(),
             service_client_id=None,
             capability_key="rag.embedding",
-            capability_version=1,
+            capability_version=self.serving._deployment_contract_version(deployment),
             capability_deployment_id=deployment.id,
             compute_node_id=deployment.compute_node_id,
             status="queued",

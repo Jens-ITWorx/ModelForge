@@ -83,10 +83,10 @@ export function SafetyDialog({
         <input type="checkbox" checked={acknowledged} disabled={pending} onChange={(event) => onAcknowledgedChange(event.target.checked)} />
         <span>{acknowledgement}</span>
       </label>
-      {error ? <div className="error-banner" role="alert"><strong>{errorTitle ?? "Action blocked"}</strong><span>{error}</span>{errorExtra}</div> : null}
+      {error ? <div className="error-banner" role="alert"><strong>{errorTitle ?? "Actie geblokkeerd"}</strong><span>{error}</span>{errorExtra}</div> : null}
       <div className="safety-actions">
-        <button onClick={onCancel} disabled={pending}>Cancel</button>
-        <button className="danger" disabled={!acknowledged || pending} onClick={onConfirm}>{confirmIcon}{pending ? "Working…" : confirmLabel}</button>
+        <button onClick={onCancel} disabled={pending}>Annuleren</button>
+        <button className="danger" disabled={!acknowledged || pending} onClick={onConfirm}>{confirmIcon}{pending ? "Bezig…" : confirmLabel}</button>
       </div>
     </section>
   </div>;

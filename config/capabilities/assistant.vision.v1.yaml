@@ -1,13 +1,13 @@
 capability: assistant.vision
 version: 1
 description: Visual question answering and structured image reasoning.
-input_schema: {type: object, required: [image, prompt], properties: {image: {type: string}, prompt: {type: string}}}
-output_schema: {type: object, required: [content], properties: {content: {type: string}, structured_output: {type: object}}}
-modalities: {input: [image, text], output: [text, json]}
+input_schema: {type: object, required: [model, messages], properties: {model: {type: string}, messages: {type: array, minItems: 1, maxItems: 1}}}
+output_schema: {type: object, required: [choices], properties: {choices: {type: array}}}
+modalities: {input: [image, text], output: [text]}
 languages: [nl, en]
 streaming: false
-structured_output: true
-quality_metrics: [task_success, structured_output_validity]
+structured_output: false
+quality_metrics: [task_success, latency_ms, peak_vram_bytes]
 upgrade_class: behavioral
 fallback: {allowed: false, mode: hard_fail}
 privacy: {classification: confidential, allow_persistence: false, allow_logging_payloads: false, allow_network_egress: false}
@@ -16,9 +16,9 @@ production_priority: interactive
 default_residency: load_on_demand
 estate:
   category: ASSISTANTS
-  purpose: Future local image reasoning contract; not an M9 executable baseline.
-  stability: planned
+  purpose: Local screenshot analysis via non-streaming OpenAI chat.
+  stability: experimental
   resource_class: EXCLUSIVE_GPU
   evaluation_type: llm
-  consumers: [examplevision, example-ops]
+  consumers: [examplevision, example-ops, example-agent]
   payload_limits: {max_bytes: 8388608, max_batch_count: 1, max_width: 4096, max_height: 4096}

@@ -44,11 +44,11 @@ describe("TroubleshootingPanel", () => {
     const fetcher = mockReads("admin");
     render(<TroubleshootingPanel token="operator-test" />);
 
-    expect(await screen.findByText("ISSUE OBSERVED")).toBeInTheDocument();
-    expect(screen.getByText(/No finding is not proof of health/)).toBeInTheDocument();
-    expect(screen.getByText("No node records were returned; liveness cannot be inferred.")).toBeInTheDocument();
-    expect(screen.getByText("Recovery dashboard: no verified backup is recorded.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Backup failure runbook" })).toHaveAttribute(
+    expect(await screen.findByText("Probleem waargenomen")).toBeInTheDocument();
+    expect(screen.getByText(/Geen bevinding is geen bewijs van gezondheid/)).toBeInTheDocument();
+    expect(screen.getByText("Er zijn geen rekennoderecords teruggegeven; bereikbaarheid kan niet worden afgeleid.")).toBeInTheDocument();
+    expect(screen.getByText("Hersteldashboard: er is geen geverifieerde back-up geregistreerd.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Runbook mislukte back-up" })).toHaveAttribute(
       "href", expect.stringContaining("RUNBOOK_BACKUP_FAILURE.md"),
     );
     expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
@@ -58,7 +58,7 @@ describe("TroubleshootingPanel", () => {
     const fetcher = mockReads("operator");
     render(<TroubleshootingPanel token="operator-test" />);
 
-    expect((await screen.findAllByText("UNKNOWN")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Onbekend")).length).toBeGreaterThan(0);
     const paths = fetcher.mock.calls.map(([input]) => new URL(String(input)).pathname);
     expect(paths.some((path) => path.startsWith("/api/v1/admin/"))).toBe(false);
     expect(paths.some((path) => path.endsWith("/operator/identity"))).toBe(true);
@@ -69,22 +69,22 @@ describe("TroubleshootingPanel", () => {
     mockReads("admin", "/admin/operations/capacity");
     render(<TroubleshootingPanel token="operator-test" />);
 
-    const capacityCard = await screen.findByText("Capacity and scheduler");
+    const capacityCard = await screen.findByText("Capaciteit en planner");
     const card = capacityCard.closest("article");
-    expect(card).toHaveTextContent("UNKNOWN");
+    expect(card).toHaveTextContent("Onbekend");
     expect(card).toHaveTextContent("error_code=DEPENDENCY_UNAVAILABLE");
     expect(card).toHaveTextContent("correlation_id=capacity-read-42");
-    expect(card).toHaveTextContent("no state is inferred");
+    expect(card).toHaveTextContent("er wordt geen status afgeleid");
   });
 
   it("does not expose raw read errors or response details", async () => {
     mockReads("admin", undefined, "/admin/operations/capacity");
     render(<TroubleshootingPanel token="operator-test" />);
 
-    const capacityCard = await screen.findByText("Capacity and scheduler");
+    const capacityCard = await screen.findByText("Capaciteit en planner");
     const card = capacityCard.closest("article");
-    expect(card).toHaveTextContent("UNKNOWN");
-    expect(card).toHaveTextContent("no state is inferred");
+    expect(card).toHaveTextContent("Onbekend");
+    expect(card).toHaveTextContent("er wordt geen status afgeleid");
     expect(card).not.toHaveTextContent("bearer-secret-must-not-render");
     expect(card).not.toHaveTextContent("raw backend body");
   });

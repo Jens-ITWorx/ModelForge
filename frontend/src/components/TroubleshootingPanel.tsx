@@ -8,7 +8,7 @@ import type {
   SecretSlotCatalog,
 } from "../types";
 import type { ProjectWorkspaceView } from "../model-management-types";
-import { diagnoseTroubleshooting, type EvidenceRead, type TroubleshootingCheck, type TroubleshootingEvidence } from "../lib/troubleshooting";
+import { diagnoseTroubleshooting, type DiagnosisState, type EvidenceRead, type TroubleshootingCheck, type TroubleshootingEvidence } from "../lib/troubleshooting";
 
 const readFailed = <T,>(): EvidenceRead<T> => ({ state: "unknown", reason: "read_failed" });
 const adminRequired = <T,>(): EvidenceRead<T> => ({ state: "unknown", reason: "admin_required" });
@@ -91,6 +91,7 @@ async function loadEvidence(token: string): Promise<TroubleshootingEvidence> {
 }
 
 function stateClass(value: string): string { return value.toLowerCase().replaceAll("_", "-"); }
+const stateLabel: Record<DiagnosisState, string> = { ISSUE_OBSERVED: "Probleem waargenomen", NO_TYPED_FAILURE_OBSERVED: "Geen fout waargenomen", UNKNOWN: "Onbekend" };
 
 export function TroubleshootingPanel({ token }: { token: string }) {
   const [checks, setChecks] = useState<TroubleshootingCheck[] | null>(null);
@@ -119,21 +120,21 @@ export function TroubleshootingPanel({ token }: { token: string }) {
 
   return <section className="troubleshooting-stack" aria-labelledby="troubleshooting-title">
     <div className="operations-section-title">
-      <div><span className="eyebrow">READ-ONLY EVIDENCE</span><h2 id="troubleshooting-title">Troubleshooting</h2>
-        <p>Findings come from typed node, capacity, artifact, runtime, credential, backup, and migration records. No finding is not proof of health; unavailable or unauthorized sources stay unknown.</p>
+      <div><span className="eyebrow">Bewijs (alleen lezen)</span><h2 id="troubleshooting-title">Probleemoplossing</h2>
+        <p>Bevindingen komen uit getypeerde records van rekennodes, capaciteit, artifacts, runtime, toegangsgegevens, back-ups en migraties. Geen bevinding is geen bewijs van gezondheid; niet-beschikbare of niet-toegestane bronnen blijven onbekend.</p>
       </div>
       <button type="button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading || !token}>
-        <RefreshCw size={15} className={loading ? "spin" : ""} />{loading ? "Reading evidence…" : "Refresh diagnosis"}
+        <RefreshCw size={15} className={loading ? "spin" : ""} />{loading ? "Bewijs lezen…" : "Diagnose vernieuwen"}
       </button>
     </div>
     {checks ? <div className="operations-grid troubleshooting-grid">
       {checks.map((check) => <article className="panel operation-card troubleshooting-card" key={check.id}>
-        <div><span className="eyebrow">{check.title}</span><span className={`status-chip ${stateClass(check.state)}`}>{check.state.replaceAll("_", " ")}</span></div>
-        <h3>{check.state === "ISSUE_OBSERVED" ? "Typed issue observed" : check.state === "UNKNOWN" ? "State unknown" : "No typed failure observed"}</h3>
+        <div><span className="eyebrow">{check.title}</span><span className={`status-chip ${stateClass(check.state)}`}>{stateLabel[check.state]}</span></div>
+        <h3>{check.state === "ISSUE_OBSERVED" ? "Getypeerd probleem waargenomen" : check.state === "UNKNOWN" ? "Status onbekend" : "Geen getypeerde fout waargenomen"}</h3>
         <ul className="troubleshooting-evidence">{check.evidence.map((item, index) => <li key={`${check.id}-${index}`}>{item}</li>)}</ul>
-        <p><strong>Next action:</strong> {check.nextAction}</p>
+        <p><strong>Volgende actie:</strong> {check.nextAction}</p>
         <a href={check.runbook.href} target="_blank" rel="noreferrer">{check.runbook.label}</a>
       </article>)}
-    </div> : <div className="state-card" role="status"><Clock3 size={18} />{loading ? "Reading typed operational evidence…" : "No operational evidence has been loaded."}</div>}
+    </div> : <div className="state-card" role="status"><Clock3 size={18} />{loading ? "Getypeerd operationeel bewijs lezen…" : "Er is geen operationeel bewijs geladen."}</div>}
   </section>;
 }

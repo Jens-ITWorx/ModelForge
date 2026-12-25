@@ -7,6 +7,7 @@ import type { CredentialHistory, ProjectWorkspaceData, ServiceClientCreated } fr
 import { SafetyDialog } from "./SafetyDialog";
 import { SelectedModelComparisonsPanel } from "./SelectedModelComparisonsPanel";
 import { projectSnippets, sampleRequest } from "../lib/project-integration";
+import { formatDateTime } from "../lib/format";
 
 type Role = "viewer" | "operator" | "admin";
 type ServingModel = {
@@ -17,7 +18,7 @@ type ServingModel = {
 };
 type Requirement = ProjectWorkspaceData["requirements"][number] & { serving_model?: ServingModel | null };
 
-const date = (value?: string | null) => value ? new Date(value).toLocaleString() : "Niet gecontroleerd";
+const date = (value?: string | null) => value ? formatDateTime(value) : "Niet gecontroleerd";
 const expiry = (days: number) => new Date(Date.now() + days * 86400_000).toISOString();
 
 export function ProjectsWorkspace({ role }: { role: Role }) {
@@ -61,7 +62,7 @@ export function ProjectsWorkspace({ role }: { role: Role }) {
 
   return <div className="projects-workspace simple-workspace">
     <section className="simple-intro">
-      <div><span className="eyebrow">PROJECTEN</span><h2>Welke modellen gebruikt elk project?</h2><p>Kies een project. Je ziet eerst alleen de modellen, hun functie en eventuele problemen. Technische instellingen blijven uit beeld tot je ze zelf opent.</p></div>
+      <div><span className="eyebrow">Projecten</span><h2>Welke modellen gebruikt elk project?</h2><p>Kies een project. Je ziet eerst alleen de modellen, hun functie en eventuele problemen. Technische instellingen blijven uit beeld tot je ze zelf opent.</p></div>
       <div className="onboarding-actions">
         <button className="secondary-action" disabled={busy || loading} onClick={() => { setError(null); void load().catch((reason: Error) => setError(reason.message)); }}><RefreshCw size={15} />Vernieuwen</button>
         {role !== "viewer" ? <button className="standalone-action" disabled={busy} onClick={() => setCreating(!creating)}>{creating ? "Annuleren" : "Project toevoegen"}</button> : null}
@@ -102,7 +103,7 @@ function ProjectModelOverview({ project }: { project: ProjectWorkspaceData }) {
   const requirements = project.requirements as Requirement[];
   if (!requirements.length) return <div className="simple-empty"><AlertTriangle size={20} /><div><strong>Dit project gebruikt nog geen AI-taak</strong><p>Open “Technische koppeling” om de eerste taak toe te voegen.</p></div></div>;
 
-  return <section className="simple-model-stack" aria-label="Models serving this project">
+  return <section className="simple-model-stack" aria-label="Modellen die dit project bedienen">
     {requirements.map((item) => {
       const serving = item.serving_model;
       const ready = item.state === "ready" && !item.blockers.length;
@@ -183,7 +184,7 @@ function ProjectDetail({ project, role, onChanged }: { project: ProjectWorkspace
 
   return <section className="project-simple-detail" aria-label={`${project.name} model management`}>
     <header className="project-simple-header">
-      <div><span className="eyebrow">GESELECTEERD PROJECT</span><h2>{project.name}</h2><p>{project.description}</p><small>{environmentLabel(project.environment)} · beheerder {project.owner ?? "niet ingesteld"}</small></div>
+      <div><span className="eyebrow">Geselecteerd project</span><h2>{project.name}</h2><p>{project.description}</p><small>{environmentLabel(project.environment)} · beheerder {project.owner ?? "niet ingesteld"}</small></div>
       <span className={`simple-status ${attention ? "warning" : "healthy"}`}>{attention ? "Aandacht nodig" : "Alles in orde"}</span>
     </header>
 
@@ -199,7 +200,7 @@ function ProjectDetail({ project, role, onChanged }: { project: ProjectWorkspace
     {busy ? <p role="status">Wijziging wordt verwerkt…</p> : null}
 
     <section className="simple-section">
-      <div className="simple-section-heading"><div><span className="eyebrow">ACTIEVE MODELLEN</span><h2>Dit gebruikt {project.name}</h2><p>Je project vraagt om een taak. ModelForge kiest en beheert het concrete model dat die taak uitvoert.</p></div></div>
+      <div className="simple-section-heading"><div><span className="eyebrow">Actieve modellen</span><h2>Dit gebruikt {project.name}</h2><p>Je project vraagt om een taak. ModelForge kiest en beheert het concrete model dat die taak uitvoert.</p></div></div>
       <ProjectModelOverview project={project} />
     </section>
 
@@ -230,7 +231,7 @@ function ProjectDetail({ project, role, onChanged }: { project: ProjectWorkspace
           <button className="standalone-action" type="submit"><KeyRound size={15} />Toegangssleutel maken</button>
         </fieldset></form> : role !== "admin" ? <p>Alleen een beheerder kan applicatiesleutels aanmaken of wijzigen.</p> : null}
 
-        {revealed ? <section className="configuration-preview" aria-label="One-time credential"><h3>Bewaar deze sleutel nu</h3><p>De sleutel wordt maar één keer getoond en verdwijnt hier na 60 seconden.</p><label>Nieuwe sleutel<textarea readOnly value={revealed.credential} autoComplete="off" spellCheck={false} /></label><button className="standalone-action" onClick={() => setRevealed(null)}>Sleutel is opgeslagen</button></section> : null}
+        {revealed ? <section className="configuration-preview" aria-label="Eenmalige toegangssleutel"><h3>Bewaar deze sleutel nu</h3><p>De sleutel wordt maar één keer getoond en verdwijnt hier na 60 seconden.</p><label>Nieuwe sleutel<textarea readOnly value={revealed.credential} autoComplete="off" spellCheck={false} /></label><button className="standalone-action" onClick={() => setRevealed(null)}>Sleutel is opgeslagen</button></section> : null}
 
         {project.clients.length ? <section className="technical-client-settings">
           <label>Applicatie<select value={client?.id ?? ""} disabled={busy} onChange={(event) => { setClientId(event.target.value); setToken(""); setPayload(""); setHistory(null); setRevealed(null); setMessage(null); setError(null); }}>{project.clients.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -253,7 +254,7 @@ function ProjectDetail({ project, role, onChanged }: { project: ProjectWorkspace
       </div>
     </details>
 
-    {revoking && client ? <SafetyDialog idPrefix="revoke-project-key" eyebrow="PROJECTTOEGANG" title="Alle sleutels voor deze applicatie intrekken?" subject={client.name} description="De applicatie kan daarna geen nieuwe aanvragen meer naar ModelForge sturen." facts={[{ label: "AI-taak", value: capabilityLabel(capability) }, { label: "Laatst gebruikt", value: date(client.last_used_at) }]} acknowledgement="Ik begrijp dat deze applicatie haar toegang verliest." confirmLabel="Sleutels intrekken" acknowledged={acknowledged && confirmation === client.name} onAcknowledgedChange={setAcknowledged} pending={busy} error={error} extra={<label>Typ de applicatienaam<input autoComplete="off" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>} closeLabel="Annuleren" onCancel={() => { if (!busy) setRevoking(false); }} onConfirm={() => void action(async () => { await api.revokeProjectCredential(client.id, { expected_credential_id: client.credential_id, confirmation }); if (alive.current) { setRevoking(false); setRevealed(null); setToken(""); setHistory(null); setMessage("Alle sleutels voor deze applicatie zijn ingetrokken."); } })} /> : null}
+    {revoking && client ? <SafetyDialog idPrefix="revoke-project-key" eyebrow="Projecttoegang" title="Alle sleutels voor deze applicatie intrekken?" subject={client.name} description="De applicatie kan daarna geen nieuwe aanvragen meer naar ModelForge sturen." facts={[{ label: "AI-taak", value: capabilityLabel(capability) }, { label: "Laatst gebruikt", value: date(client.last_used_at) }]} acknowledgement="Ik begrijp dat deze applicatie haar toegang verliest." confirmLabel="Sleutels intrekken" acknowledged={acknowledged && confirmation === client.name} onAcknowledgedChange={setAcknowledged} pending={busy} error={error} extra={<label>Typ de applicatienaam<input autoComplete="off" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>} closeLabel="Dialoogvenster sluiten" onCancel={() => { if (!busy) setRevoking(false); }} onConfirm={() => void action(async () => { await api.revokeProjectCredential(client.id, { expected_credential_id: client.credential_id, confirmation }); if (alive.current) { setRevoking(false); setRevealed(null); setToken(""); setHistory(null); setMessage("Alle sleutels voor deze applicatie zijn ingetrokken."); } })} /> : null}
   </section>;
 }
 

@@ -51,23 +51,23 @@ describe("CreativeResourcePanel", () => {
 
     render(<CreativeResourcePanel token="operator-test" />);
     expect(await screen.findByText("wan2.2:ti2v-5b@sha256:abc")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Narration and dialogue" })).toBeInTheDocument();
-    expect(screen.getByText("New jobs cannot use this route.")).toBeInTheDocument();
-    expect(screen.getByText("12.00 GiB")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Vertelstem en dialoog" })).toBeInTheDocument();
+    expect(screen.getByText("Nieuwe taken kunnen deze route niet gebruiken.")).toBeInTheDocument();
+    expect(screen.getByText("12,00 GiB")).toBeInTheDocument();
     expect(screen.getByText("unload configured ollama")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Keep fenced" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Blokkade behouden" })).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText(/Observed provider state for/), { target: { value: "confirm_released" } });
-    fireEvent.change(screen.getByLabelText(/Reconciliation reason for/), { target: { value: "Checked ComfyUI queue and GPU process ownership" } });
-    expect(screen.getByRole("button", { name: "Confirm released" })).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/I verified the provider/));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm released" }));
+    fireEvent.change(screen.getByLabelText(/Waargenomen providerstatus voor/), { target: { value: "confirm_released" } });
+    fireEvent.change(screen.getByLabelText(/Reden van afstemming voor/), { target: { value: "Checked ComfyUI queue and GPU process ownership" } });
+    expect(screen.getByRole("button", { name: "Vrijgave bevestigen" })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/Ik heb gecontroleerd dat de provider/));
+    fireEvent.click(screen.getByRole("button", { name: "Vrijgave bevestigen" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining(`/allocations/${uncertain.allocation_id}/reconcile`),
       expect.objectContaining({ method: "POST", body: JSON.stringify({ action: "confirm_released", reason: "Checked ComfyUI queue and GPU process ownership" }) }),
     ));
-    expect(await screen.findByText("The allocation was explicitly confirmed released.")).toBeInTheDocument();
+    expect(await screen.findByText("De allocatie is expliciet als vrijgegeven bevestigd.")).toBeInTheDocument();
   });
 
   it("keeps last known rows visible when refresh fails", async () => {
@@ -82,10 +82,10 @@ describe("CreativeResourcePanel", () => {
     }));
     render(<CreativeResourcePanel token="operator-test" />);
     expect(await screen.findByText("wan2.2:ti2v-5b@sha256:abc")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Last known records remain visible");
+    fireEvent.click(screen.getByRole("button", { name: "Vernieuwen" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Laatst bekende gegevens blijven zichtbaar");
     expect(screen.getByText("wan2.2:ti2v-5b@sha256:abc")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Narration and dialogue" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Vertelstem en dialoog" })).toBeInTheDocument();
   });
 });
 
@@ -104,12 +104,12 @@ it("ignores an older filter response after the current filter completes", async 
     return old.promise;
   }));
   render(<CreativeResourcePanel token="operator-test" />);
-  fireEvent.change(screen.getByRole("combobox", { name: "Allocation state" }), { target: { value: "queued" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Allocatiestatus" }), { target: { value: "queued" } });
   expect(await screen.findByText("current-filter")).toBeInTheDocument();
   await act(async () => { old.resolve([uncertain]); });
   expect(screen.getByText("current-filter")).toBeInTheDocument();
   expect(screen.queryByText(uncertain.resource_ref)).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Keep fenced" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Blokkade behouden" })).not.toBeInTheDocument();
 });
 
 it("clears previous session records and ignores late session responses after lock", async () => {
@@ -122,12 +122,12 @@ it("clears previous session records and ignores late session responses after loc
   }));
   const view = render(<CreativeResourcePanel token="first-session" />);
   expect(await screen.findByText(uncertain.resource_ref)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.click(screen.getByRole("button", { name: "Vernieuwen" }));
   view.rerender(<CreativeResourcePanel token="" />);
   expect(screen.queryByText(uncertain.resource_ref)).not.toBeInTheDocument();
   await act(async () => { old.resolve([uncertain]); });
   expect(screen.queryByText(uncertain.resource_ref)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Vernieuwen" })).toBeDisabled();
   expect(calls).toBe(2);
 });
 
@@ -141,8 +141,8 @@ it("does not refresh or announce an old reconciliation after unmount", async () 
   vi.stubGlobal("fetch", fetchMock);
   const view = render(<CreativeResourcePanel token="operator-test" />);
   await screen.findByText(uncertain.resource_ref);
-  fireEvent.change(screen.getByLabelText(/Reconciliation reason for/), { target: { value: "Provider still has uncertain work" } });
-  fireEvent.click(screen.getByRole("button", { name: "Keep fenced" }));
+  fireEvent.change(screen.getByLabelText(/Reden van afstemming voor/), { target: { value: "Provider still has uncertain work" } });
+  fireEvent.click(screen.getByRole("button", { name: "Blokkade behouden" }));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
   view.unmount();
   await act(async () => { pending.resolve([]); });
@@ -157,12 +157,12 @@ it("describes an interrupted never-granted request without claiming reserved cap
   })))));
   render(<CreativeResourcePanel token="operator-test" />);
   await screen.findByText(uncertain.resource_ref);
-  expect(screen.getByText("Requested VRAM")).toBeInTheDocument();
-  expect(screen.queryByText("VRAM reservation")).not.toBeInTheDocument();
-  expect(screen.getByText(/No grant is recorded/)).toHaveTextContent("does not establish a reservation or prove that execution started");
-  expect(screen.queryByText(/removing this capacity fence/)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Keep under review" })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText(/Observed provider state for/), { target: { value: "confirm_released" } });
-  expect(screen.getByRole("button", { name: "Confirm released" })).toBeDisabled();
-  expect(screen.getByLabelText(/I verified the provider/)).toBeInTheDocument();
+  expect(screen.getByText("Gevraagd VRAM")).toBeInTheDocument();
+  expect(screen.queryByText("VRAM-reservering")).not.toBeInTheDocument();
+  expect(screen.getByText(/Er is geen toekenning geregistreerd/)).toHaveTextContent("is geen reservering en bewijst niet dat de uitvoering is gestart");
+  expect(screen.queryByText(/deze capaciteitsblokkade opheft/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "In beoordeling houden" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/Waargenomen providerstatus voor/), { target: { value: "confirm_released" } });
+  expect(screen.getByRole("button", { name: "Vrijgave bevestigen" })).toBeDisabled();
+  expect(screen.getByLabelText(/Ik heb gecontroleerd dat de provider/)).toBeInTheDocument();
 });

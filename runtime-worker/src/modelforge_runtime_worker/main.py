@@ -9,6 +9,8 @@ from modelforge_runtime_worker.worker import RuntimeWorker
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    # httpx logs every control-plane poll at INFO; keep its warnings and errors only.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = RuntimeWorkerSettings()
     worker = RuntimeWorker(settings)
     backoff = 1

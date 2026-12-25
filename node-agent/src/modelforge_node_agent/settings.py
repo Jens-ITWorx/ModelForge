@@ -29,5 +29,8 @@ class AgentSettings(BaseSettings):
     artifact_path: Path = Path("/data/artifacts")
     quarantine_path: Path = Path("/data/quarantine")
     hf_token: SecretStr | None = None
-    artifact_job_poll_interval_seconds: int = Field(default=5, ge=1, le=60)
+    # Artifact jobs start only on an operator action and then download for minutes; polling every
+    # 30 s instead of 5 s saves ~10 authenticated requests per minute on an idle node. Right
+    # after a job the loop polls again at once, so a queue of jobs still drains without waiting.
+    artifact_job_poll_interval_seconds: int = Field(default=30, ge=1, le=60)
     artifact_download_timeout_seconds: float = Field(default=120, gt=0, le=600)

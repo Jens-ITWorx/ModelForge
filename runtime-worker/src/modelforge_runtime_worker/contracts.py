@@ -64,14 +64,14 @@ class AgentServingJobLease(WireModel):
     expected_manifest: dict[str, Any]
     runtime_profile: dict[str, Any]
     runtime_environment: dict[str, Any]
-    capability: Literal[
-        "assistant.ops",
-        "rag.embedding",
-        "rag.reranking",
-        "document.ocr",
-        "vision.embedding",
-        "speech.transcription",
-    ] = "rag.embedding"
+    # Any contract key: chat capabilities come from the API's contract catalog, so the worker does
+    # not hard-code them. The serving engine still refuses keys it has no execution path for.
+    capability: str = Field(
+        default="rag.embedding",
+        min_length=3,
+        max_length=128,
+        pattern=r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$",
+    )
     embedding_space_id: uuid.UUID | None = None
     expected_dimension: int | None = Field(default=None, ge=32, le=8192)
     normalize: Literal[True] | None = True

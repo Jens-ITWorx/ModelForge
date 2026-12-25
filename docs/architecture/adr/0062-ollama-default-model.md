@@ -105,3 +105,12 @@ Limits of this amendment:
 - While a render waits, Portfolio has a cold start. An allocation that can never fit (more than the GPU
   has, or other workloads such as Tdarr holding the memory) keeps the model out for as long as its client
   keeps polling. The bound on that wait belongs to the client.
+
+## Amendment of 2026-12-22: the keeper is off on GPU Node
+
+Portfolio no longer calls the shared Ollama: it asks the ITWorx AI Gateway (`local.text@1`), and the
+owner's online-first policy of 2026-12-22 sends those requests to the online models, with local
+inference only as fallback and for secrets. Nothing calls `gemma4:12b` directly anymore, so the keeper
+held about 9 GB of VRAM and 8.5 GiB of host RAM for no caller. `MODELFORGE_OLLAMA_DEFAULT_MODEL` is
+empty on GPU Node. An empty value now disables the keeper, as the Compose comment always said; before,
+the worker rejected it as an invalid model name. Set the model again to restore the keeper.

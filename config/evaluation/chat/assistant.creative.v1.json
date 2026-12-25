@@ -1,0 +1,39 @@
+{
+  "capability": "assistant.creative@1",
+  "cases": [
+    {
+      "id": "short-story-opening",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Schrijf de eerste alinea van een korte donkere sprookjesachtige vertelling in het Nederlands, over een vuurtoren zonder lamp."
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "dialogue",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Schrijf een kort dialoog (zes regels) tussen een smokkelaar en een douanier die allebei iets verbergen."
+        }
+      ],
+      "max_latency_ms": 180000
+    },
+    {
+      "id": "system-persona",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Je bent een beeldende schrijver. Schrijf altijd in het Nederlands."
+        },
+        {
+          "role": "user",
+          "content": "Beschrijf de haven bij zonsopgang in drie zinnen."
+        }
+      ],
+      "max_latency_ms": 180000
+    }
+  ]
+}
