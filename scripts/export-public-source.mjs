@@ -70,14 +70,14 @@ const privateOnlyPaths = new Set([
 // private deployment. The public root keeps the behavior while replacing those identifiers with
 // stable documentation-only examples. Transform before scanning and before hashing the export.
 const replacements = [
-  [/ssh:\/\/git@192\.168\.10\.150:222\/Jens\/ITWorx-ModelForge\.git/gu, "https://git.example.com/example/modelforge.git"],
+  [/ssh:\/\/git@192\.168\.1\.150:222\/Jens\/ITWorx-ModelForge\.git/gu, "https://git.example.com/example/modelforge.git"],
   [/https:\/\/gitea\.itworx\.tech\/Jens\/ITWorx-ModelForge/gu, "https://git.example.com/example/modelforge"],
   [/git@gitea\.itworx\.tech:Jens\/ExampleRAG\.git/gu, "git@git.example.com:example/example-rag.git"],
   [/modelforge\.itworx\.tech/giu, "modelforge.example.com"],
   [/gitea\.itworx\.tech/giu, "git.example.com"],
-  [/192\.168\.10\.150/gu, "192.0.2.10"],
-  [/192\.168\.10\.241/gu, "192.0.2.11"],
-  [/192\.168\.10\.3/gu, "192.0.2.53"],
+  [/192\.168\.1\.150/gu, "192.0.2.10"],
+  [/192\.168\.1\.241/gu, "192.0.2.11"],
+  [/192\.168\.1\.3/gu, "192.0.2.53"],
   [/\bRAGCORE\b/gu, "EXAMPLE_RAG"],
   [/\bRAGcore\b/gu, "ExampleRAG"],
   [/\bragcore\b/gu, "examplerag"],
